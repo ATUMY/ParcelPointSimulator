@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+
+    <!-- Адаптация под Android-смартфоны и планшеты, отключение масштабирования и поддержка полноэкранного режима -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="HandheldFriendly" content="true" />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="format-detection" content="telephone=no, email=no, address=no" />
+
+    <title>Parcel Point Simulator</title>
+    <meta
+      name="description"
+      content="Мобильный 3D-симулятор пункта выдачи заказов для Android."
+    />
+    <meta property="og:title" content="Parcel Point Simulator" />
+    <meta
+      property="og:description"
+      content="Мобильный 3D-симулятор пункта выдачи заказов для Android."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <!-- Подключение таблиц стилей из папки css -->
+    <link rel="stylesheet" href="css/base.css" />
+    <link rel="stylesheet" href="css/layout.css" />
+    <link rel="stylesheet" href="css/loading.css" />
+    <link rel="stylesheet" href="css/menu.css" />
+    <link rel="stylesheet" href="css/hud.css" />
+    <link rel="stylesheet" href="css/controls.css" />
+    <link rel="stylesheet" href="css/settings.css" />
+
+    <!-- Карта импортов для Three.js и его модулей (дополнения подключаются при необходимости в JS) -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.174.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.174.0/examples/jsm/"
+        }
+      }
+    </script>
+
+    <!--
+      Зарезервированные подключения для будущих этапов разработки (сейчас отключены):
+      1. Физический движок (например, cannon-es или rapier3d через importmap / модуль)
+      2. CrazyGames SDK:
+         <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js" defer></script>
+    -->
+  </head>
+  <body>
+    <!-- Главный контейнер приложения -->
+    <div id="app" data-platform="android" data-input="touch">
+      <!-- Контейнер игрового мира -->
+      <main id="game-world" aria-label="Игровой мир">
+        <!-- Контейнер для Canvas Three.js -->
+        <div id="canvas-container"></div>
+      </main>
+
+      <!-- Контейнер игрового интерфейса (HUD) -->
+      <section id="game-ui" aria-label="Игровой интерфейс">
+        <div id="hud-time"></div>
+        <div id="hud-balance"></div>
+        <div id="hud-tasks"></div>
+        <div id="hud-selected-object"></div>
+        <div id="hud-interaction-hint"></div>
+        <div id="pause-menu"></div>
+      </section>
+
+      <!-- Контейнер сенсорного управления (только touch) -->
+      <section id="touch-controls" aria-label="Сенсорное управление">
+        <div id="touch-joystick-zone"></div>
+        <div id="touch-camera-zone"></div>
+        <div id="touch-interact-btn"></div>
+        <div id="touch-action-buttons"></div>
+        <div id="touch-pause-btn"></div>
+      </section>
+
+      <!-- Контейнер уведомлений -->
+      <aside id="notifications-container" aria-live="polite" aria-label="Уведомления"></aside>
+
+      <!-- Контейнер диалоговых окон -->
+      <section id="dialogs-container" aria-label="Диалоговые окна"></section>
+
+      <!-- Контейнер главного меню -->
+      <section id="main-menu" aria-label="Главное меню">
+        <div id="menu-new-game"></div>
+        <div id="menu-continue"></div>
+        <div id="menu-settings"></div>
+      </section>
+
+      <!-- Контейнер настроек -->
+      <section id="settings-screen" aria-label="Настройки">
+        <div id="setting-music-volume"></div>
+        <div id="setting-sfx-volume"></div>
+        <div id="setting-camera-sensitivity"></div>
+        <div id="setting-graphics-quality"></div>
+        <div id="setting-render-distance"></div>
+        <div id="setting-fullscreen"></div>
+        <div id="setting-touch-controls"></div>
+      </section>
+
+      <!-- Контейнер экрана загрузки -->
+      <section id="loading-screen" aria-label="Экран загрузки">
+        <div id="loading-background-container">
+          <img
+            id="loading-background"
+            src="assets/images/loading-background.jpg"
+            alt=""
+            decoding="async"
+          />
+        </div>
+        <div id="loading-title"></div>
+        <div id="loading-indicator"></div>
+        <div id="loading-percent"></div>
+        <div id="loading-stage"></div>
+      </section>
+    </div>
+
+    <!-- Главный входной JavaScript-модуль приложения -->
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
+
