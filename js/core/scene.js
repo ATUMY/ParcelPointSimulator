@@ -278,74 +278,82 @@ function createEntranceDoor({
     ),
   );
 
-  // Стеклянное дверное полотно в алюминиевой обвязке
+  // Стеклянное дверное полотно в алюминиевой обвязке на шарнире справа (EntranceDoorLeafPivot)
   const leafWidth = totalWidth - frameSize * 2 - 0.02;
   const leafZ = wallZ + 0.01;
   const stileWidth = 0.06;
   const topRailHeight = 0.07;
   const bottomRailHeight = 0.12;
+  const hingeX = centerX + leafWidth / 2;
 
-  group.add(
+  const doorLeafPivot = new THREE.Group();
+  doorLeafPivot.name = 'EntranceDoorLeafPivot';
+  doorLeafPivot.position.set(hingeX, 0, leafZ);
+  doorLeafPivot.userData.defaultAngle = 0;
+
+  doorLeafPivot.add(
     createBoxMesh(stileWidth, doorLeafHeight - 0.02, 0.05, frameMaterial, [
-      centerX - leafWidth / 2 + stileWidth / 2,
+      -leafWidth + stileWidth / 2,
       doorLeafHeight / 2 + 0.01,
-      leafZ,
+      0,
     ], {castShadow: true}),
   );
-  group.add(
+  doorLeafPivot.add(
     createBoxMesh(stileWidth, doorLeafHeight - 0.02, 0.05, frameMaterial, [
-      centerX + leafWidth / 2 - stileWidth / 2,
+      -stileWidth / 2,
       doorLeafHeight / 2 + 0.01,
-      leafZ,
+      0,
     ], {castShadow: true}),
   );
-  group.add(
+  doorLeafPivot.add(
     createBoxMesh(leafWidth - stileWidth * 2, topRailHeight, 0.05, frameMaterial, [
-      centerX,
+      -leafWidth / 2,
       doorLeafHeight - topRailHeight / 2,
-      leafZ,
+      0,
     ], {castShadow: true}),
   );
-  group.add(
+  doorLeafPivot.add(
     createBoxMesh(leafWidth - stileWidth * 2, bottomRailHeight, 0.05, frameMaterial, [
-      centerX,
+      -leafWidth / 2,
       bottomRailHeight / 2 + 0.01,
-      leafZ,
+      0,
     ], {castShadow: true}),
   );
 
   const leafGlassHeight = doorLeafHeight - topRailHeight - bottomRailHeight - 0.01;
-  group.add(
+  doorLeafPivot.add(
     createBoxMesh(
       leafWidth - stileWidth * 2,
       leafGlassHeight,
       0.016,
       glassMaterial,
-      [centerX, bottomRailHeight + 0.01 + leafGlassHeight / 2, leafZ],
+      [-leafWidth / 2, bottomRailHeight + 0.01 + leafGlassHeight / 2, 0],
       {castShadow: false, receiveShadow: false},
     ),
   );
 
   // Вертикальная ручка из матовой нержавеющей стали (с внутренней и внешней стороны)
-  const handleX = centerX - leafWidth / 2 + 0.14;
+  const handleLocalX = -leafWidth + 0.14;
   for (const side of [-1, 1]) {
-    const barZ = leafZ + side * 0.075;
-    group.add(
-      createBoxMesh(0.024, 0.65, 0.024, metalMaterial, [handleX, 1.12, barZ], {
+    const barZ = side * 0.075;
+    doorLeafPivot.add(
+      createBoxMesh(0.024, 0.65, 0.024, metalMaterial, [handleLocalX, 1.12, barZ], {
         castShadow: true,
       }),
     );
-    group.add(
-      createBoxMesh(0.02, 0.02, 0.055, metalMaterial, [handleX, 1.38, leafZ + side * 0.045], {
+    doorLeafPivot.add(
+      createBoxMesh(0.02, 0.02, 0.055, metalMaterial, [handleLocalX, 1.38, side * 0.045], {
         castShadow: false,
       }),
     );
-    group.add(
-      createBoxMesh(0.02, 0.02, 0.055, metalMaterial, [handleX, 0.86, leafZ + side * 0.045], {
+    doorLeafPivot.add(
+      createBoxMesh(0.02, 0.02, 0.055, metalMaterial, [handleLocalX, 0.86, side * 0.045], {
         castShadow: false,
       }),
     );
   }
+
+  group.add(doorLeafPivot);
 
   return group;
 }
