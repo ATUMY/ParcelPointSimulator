@@ -63,6 +63,7 @@ import {
   isCustomerDialogOpen,
   disposeCustomers,
 } from './systems/customers.js';
+import {initEconomy} from './systems/economy.js';
 
 const SCREEN_IDS = {
   loading: 'loading-screen',
@@ -175,6 +176,7 @@ const appState = {
   playerController: null,
   interactionController: null,
   ordersController: null,
+  economyController: null,
   packingController: null,
   shippingController: null,
   customersController: null,
@@ -599,6 +601,12 @@ export function prepareGameScreen(options = {}) {
 
   appState.ordersController = initOrders({
     forceRecreate: !options.continueSave,
+  });
+
+  appState.economyController = initEconomy({
+    hudBalanceEl: elements.hud.balance,
+    hudTimeEl: elements.hud.time,
+    reset: !options.continueSave,
   });
 
   appState.shippingController = initShipping({
