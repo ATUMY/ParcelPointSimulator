@@ -28,6 +28,14 @@ const SHIPPING_DESK_POS = Object.freeze({
 });
 const SHIPPING_DESK_PARCEL_YAW = Math.PI / 2;
 
+// Зона выдачи посылок рядом со сканером штрихкодов (-0.68, 0.78, -0.52)
+const PICKUP_DESK_POS = Object.freeze({
+  x: -0.35,
+  y: SERVICE_COUNTER_WORKTOP_Y,
+  z: -0.5,
+});
+const PICKUP_DESK_PARCEL_YAW = Math.PI / 2;
+
 // Координаты щели выдачи этикеток у LabelPrinter (-2.42, 0.78, -0.58)
 const PRINTER_SLOT_LOCAL = Object.freeze({x: 0, y: 0.076, z: 0.122});
 const PRINTER_EXIT_LOCAL = Object.freeze({x: 0, y: 0.079, z: 0.215});
@@ -42,6 +50,7 @@ const SHELF_ITEM_LOCAL_Z = -0.02;
 const CARRY_FOLLOW_SPEED = 18;
 const PLACE_SETTLE_DURATION_S = 0.2;
 const LABEL_PRINT_DURATION_S = 1.05;
+const BARCODE_SCAN_DURATION_S = 0.55;
 const TOAST_LIFETIME_MS = 3200;
 const MAX_ACTIVE_TOASTS = 2;
 
@@ -61,6 +70,13 @@ const shippingState = {
   printerBasePos: new THREE.Vector3(),
   printerHiddenDummyMesh: null,
   printerLedMesh: null,
+  scannerObj: null,
+  scannerGunObj: null,
+  scannerGunHomeLocalPos: new THREE.Vector3(0, 0.025, 0),
+  scannerGunHomeLocalQuat: new THREE.Quaternion(),
+  scannerLaserMesh: null,
+  scannerHitLineMesh: null,
+  scannerDisposables: [],
   shelvingUnits: [], // Array<THREE.Object3D>
 
   // Рабочая зона выкладки посылки рядом с принтером
@@ -68,9 +84,20 @@ const shippingState = {
   deskZoneBorderMat: null,
   deskZonePadDisposables: [],
 
+  // Зона выдачи посылок рядом со сканером штрихкодов
+  pickupZoneObj: null,
+  pickupZoneBorderMat: null,
+  pickupZoneDisposables: [],
+
   // Состояние переноски и обработки
   heldParcel: null, // parcel object
   deskParcel: null, // parcel object placed on shipping desk
+  pickupDeskParcel: null, // parcel object placed next to barcode scanner for pickup
+  pickupTarget: null, // { orderNumber, trackingNumber, parcelId, customerName } | null
+  heldScanner: false,
+  isScanningBarcode: false,
+  scanElapsed: 0,
+  scanTargetParcel: null,
   printerLabel: null, // { group, mesh, orderId, orderNumber, parcelId, trackingNumber, disposables }
   heldLabel: null, // same structure when carried in hand
   shippedParcels: [], // parcels stored on shelves
@@ -168,6 +195,22 @@ function showToast(message, tone = 'info') {
   shippingState.toastTimers.push(timerId);
 }
 
+function isParcelMatchingPickupTarget(parcel, target = shippingState.pickupTarget) {
+  if (!parcel || !target) {
+    return false;
+  }
+  if (target.parcelId && parcel.id === target.parcelId) {
+    return true;
+  }
+  if (target.orderNumber && parcel.orderNumber === target.orderNumber) {
+    return true;
+  }
+  if (target.trackingNumber && parcel.trackingNumber === target.trackingNumber) {
+    return true;
+  }
+  return false;
+}
+
 function updateHudTaskText() {
   const el = shippingState.tasksEl || document.getElementById('hud-tasks');
   if (!el) {
@@ -176,11 +219,40 @@ function updateHudTaskText() {
 
   if (shippingState.heldParcel) {
     const num = shippingState.heldParcel.orderNumber || '';
-    if (shippingState.heldParcel.labelApplied) {
+    if (shippingState.heldParcel.isPickupHold) {
+      el.textContent = `Поставьте посылку ${num} в синюю зону выдачи рядом со сканером`;
+    } else if (shippingState.heldParcel.labelApplied) {
       el.textContent = `Отнесите посылку ${num} на свободный стеллаж и поставьте на полку`;
     } else {
       el.textContent = `Подойдите к стойке с принтером и поставьте посылку ${num} в зону отправки`;
     }
+    return;
+  }
+
+  if (shippingState.heldScanner) {
+    const num = shippingState.pickupDeskParcel?.orderNumber || '';
+    if (shippingState.isScanningBarcode) {
+      el.textContent = `Сканирование штрихкода посылки ${num}...`;
+    } else if (shippingState.pickupDeskParcel && !shippingState.pickupDeskParcel.scannedForPickup) {
+      el.textContent = `Наведите на посылку ${num} у сканера и отсканируйте штрихкод`;
+    } else {
+      el.textContent = 'Верните сканер штрихкодов на подставку';
+    }
+    return;
+  }
+
+  if (shippingState.pickupDeskParcel) {
+    const num = shippingState.pickupDeskParcel.orderNumber || '';
+    if (shippingState.pickupDeskParcel.scannedForPickup) {
+      el.textContent = `Подойдите к клиенту и выдайте посылку ${num}`;
+    } else {
+      el.textContent = `Возьмите сканер штрихкодов и отсканируйте посылку ${num}`;
+    }
+    return;
+  }
+
+  if (shippingState.pickupTarget) {
+    el.textContent = `Проверьте стеллажи: найдите посылку ${shippingState.pickupTarget.orderNumber || ''} или сообщите клиенту, если её нет`.trim();
     return;
   }
 
@@ -242,6 +314,38 @@ function createShippingZoneTexture() {
     ctx.textBaseline = 'middle';
     ctx.fillText('ЗОНА', 128, 108);
     ctx.fillText('ОТПРАВКИ', 128, 146);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createPickupZoneTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, 256, 256);
+
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 8;
+    ctx.setLineDash([22, 14]);
+    ctx.strokeRect(14, 14, 228, 228);
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.fillRect(26, 26, 204, 204);
+
+    ctx.fillStyle = '#bae6fd';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ЗОНА', 128, 108);
+    ctx.fillText('ВЫДАЧИ', 128, 146);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -388,6 +492,8 @@ function findSceneFurnitureObjects() {
   shippingState.printerObj = null;
   shippingState.printerHiddenDummyMesh = null;
   shippingState.printerLedMesh = null;
+  shippingState.scannerObj = null;
+  shippingState.scannerGunObj = null;
   shippingState.shelvingUnits = [];
 
   if (!shippingState.scene) {
@@ -417,12 +523,64 @@ function findSceneFurnitureObjects() {
           shippingState.printerLedMesh = child;
         }
       });
+    } else if (fId === 'BarcodeScanner' && obj.isGroup && !shippingState.scannerObj) {
+      shippingState.scannerObj = obj;
+      const gun = obj.getObjectByName('BarcodeScannerGun');
+      if (gun) {
+        shippingState.scannerGunObj = gun;
+        shippingState.scannerGunHomeLocalPos.copy(gun.position);
+        shippingState.scannerGunHomeLocalQuat.copy(gun.quaternion);
+        setupScannerLaserVisuals(gun);
+      }
     } else if (fId.startsWith('ShelvingUnit_') && obj.isGroup) {
       if (!shippingState.shelvingUnits.includes(obj)) {
         shippingState.shelvingUnits.push(obj);
       }
     }
   });
+}
+
+function setupScannerLaserVisuals(gunObj) {
+  if (!gunObj || shippingState.scannerLaserMesh) {
+    return;
+  }
+
+  const beamLength = 0.42;
+  const beamGeo = new THREE.CylinderGeometry(0.004, 0.016, beamLength, 10);
+  beamGeo.rotateX(Math.PI / 2);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xff2244,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+  beamMesh.name = 'ScannerLaserBeam';
+  beamMesh.position.set(0, 0.152, 0.108 + beamLength / 2);
+  beamMesh.visible = false;
+  beamMesh.userData.ignoreRaycast = true;
+  gunObj.add(beamMesh);
+
+  const lineGeo = new THREE.BoxGeometry(0.115, 0.003, 0.008);
+  const lineMat = new THREE.MeshBasicMaterial({
+    color: 0xff3b5c,
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const lineMesh = new THREE.Mesh(lineGeo, lineMat);
+  lineMesh.name = 'ScannerLaserHitLine';
+  lineMesh.visible = false;
+  lineMesh.userData.ignoreRaycast = true;
+  if (shippingState.scene) {
+    shippingState.scene.add(lineMesh);
+  }
+
+  shippingState.scannerLaserMesh = beamMesh;
+  shippingState.scannerHitLineMesh = lineMesh;
+  shippingState.scannerDisposables = [beamGeo, beamMat, lineGeo, lineMat];
 }
 
 function createDeskDropZone() {
@@ -480,10 +638,75 @@ function createDeskDropZone() {
   });
 }
 
-function syncInteractionHints() {
-  const {heldParcel, deskParcel, printerLabel, heldLabel, isPrinting} = shippingState;
+function createPickupDropZone() {
+  if (shippingState.pickupZoneObj || !shippingState.scene) {
+    return;
+  }
 
-  // 1. Зона выкладки на стойке рядом с принтером (подсказка только при переноске коробки)
+  const zoneGroup = new THREE.Group();
+  zoneGroup.name = 'PickupDeskZone';
+  zoneGroup.position.set(PICKUP_DESK_POS.x, PICKUP_DESK_POS.y + 0.002, PICKUP_DESK_POS.z);
+
+  const tex = createPickupZoneTexture();
+  const padMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const padGeo = new THREE.BoxGeometry(0.38, 0.004, 0.5);
+  const padMesh = new THREE.Mesh(padGeo, padMat);
+  padMesh.receiveShadow = true;
+  zoneGroup.add(padMesh);
+
+  const borderMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0284c7,
+    emissiveIntensity: 0.16,
+    roughness: 0.4,
+  });
+  const barFBGeo = new THREE.BoxGeometry(0.39, 0.005, 0.012);
+  const barLRGeo = new THREE.BoxGeometry(0.012, 0.005, 0.51);
+
+  for (const sz of [-0.25, 0.25]) {
+    const bar = new THREE.Mesh(barFBGeo, borderMat);
+    bar.position.set(0, 0.001, sz);
+    zoneGroup.add(bar);
+  }
+  for (const sx of [-0.19, 0.19]) {
+    const bar = new THREE.Mesh(barLRGeo, borderMat);
+    bar.position.set(sx, 0.001, 0);
+    zoneGroup.add(bar);
+  }
+
+  shippingState.pickupZoneBorderMat = borderMat;
+  shippingState.pickupZoneDisposables = [padGeo, barFBGeo, barLRGeo, padMat, borderMat, tex];
+  shippingState.scene.add(zoneGroup);
+  shippingState.pickupZoneObj = zoneGroup;
+
+  registerInteractiveObject(zoneGroup, {
+    id: 'PickupDeskZone',
+    type: 'pickup_zone',
+    label: 'Зона выдачи посылок',
+    hint: '',
+    maxDistance: 2.6,
+    enabled: true,
+  });
+}
+
+function syncInteractionHints() {
+  const {
+    heldParcel,
+    deskParcel,
+    pickupDeskParcel,
+    pickupTarget,
+    heldScanner,
+    isScanningBarcode,
+    printerLabel,
+    heldLabel,
+    isPrinting,
+  } = shippingState;
+
+  // 1. Зона выкладки на стойке рядом с принтером (подсказка только при переноске коробки на отправку)
   if (shippingState.deskZoneObj) {
     if (deskParcel) {
       setRaycastIgnored(shippingState.deskZoneObj, true);
@@ -493,7 +716,22 @@ function syncInteractionHints() {
       updateInteractiveObject('ShippingDeskZone', {
         enabled: true,
         label: 'Рабочая зона маркировки',
-        hint: heldParcel ? 'Поставить посылку' : '',
+        hint: heldParcel && !heldParcel.isPickupHold ? 'Поставить посылку' : '',
+      });
+    }
+  }
+
+  // 1b. Зона выдачи посылок рядом со сканером штрихкодов
+  if (shippingState.pickupZoneObj) {
+    if (pickupDeskParcel) {
+      setRaycastIgnored(shippingState.pickupZoneObj, true);
+      updateInteractiveObject('PickupDeskZone', {enabled: false, hint: ''});
+    } else {
+      setRaycastIgnored(shippingState.pickupZoneObj, false);
+      updateInteractiveObject('PickupDeskZone', {
+        enabled: true,
+        label: 'Зона выдачи посылок',
+        hint: heldParcel?.isPickupHold ? 'Поставить на выдачу' : '',
       });
     }
   }
@@ -511,6 +749,26 @@ function syncInteractionHints() {
     });
   }
 
+  // 2b. Сканер штрихкодов на стойке
+  if (shippingState.scannerObj) {
+    let scannerHint = '';
+    if (heldScanner && !isScanningBarcode) {
+      scannerHint = 'Вернуть сканер';
+    } else if (
+      !heldScanner &&
+      !heldParcel &&
+      !heldLabel &&
+      pickupDeskParcel &&
+      !pickupDeskParcel.scannedForPickup
+    ) {
+      scannerHint = 'Взять сканер штрихкодов';
+    }
+    updateInteractiveObject('BarcodeScanner', {
+      label: heldScanner ? 'Подставка сканера' : 'Сканер штрихкодов',
+      hint: scannerHint,
+    });
+  }
+
   // 3. Посылка, стоящая на рабочем столе у принтера
   if (deskParcel?.model) {
     let parcelHint = '';
@@ -525,13 +783,49 @@ function syncInteractionHints() {
     });
   }
 
-  // 4. Стеллажи хранения (подсказка только когда в руках посылка с этикеткой)
+  // 3b. Посылка, поставленная в зону выдачи рядом со сканером
+  if (pickupDeskParcel?.model) {
+    let pickupHint = '';
+    if (heldScanner && !pickupDeskParcel.scannedForPickup && !isScanningBarcode) {
+      pickupHint = 'Сканировать штрихкод';
+    }
+    const statusSuffix = pickupDeskParcel.scannedForPickup ? ' (отсканирована ✓)' : '';
+    updateInteractiveObject(pickupDeskParcel.id, {
+      label: `Выдача: ${pickupDeskParcel.orderNumber || 'Посылка'}${statusSuffix}`,
+      hint: pickupHint,
+    });
+  }
+
+  // 3c. Посылки, хранящиеся на стеллажах
+  const canPickFromShelf =
+    Boolean(pickupTarget) &&
+    !heldParcel &&
+    !heldLabel &&
+    !heldScanner &&
+    !pickupDeskParcel;
+  for (const stored of shippingState.shippedParcels) {
+    if (!stored?.model) {
+      continue;
+    }
+    const isRequested = isParcelMatchingPickupTarget(stored, pickupTarget);
+    updateInteractiveObject(stored.id, {
+      label: isRequested
+        ? `Посылка ${stored.orderNumber || ''} (требуется)`
+        : `Отправлено: ${stored.orderNumber || 'Посылка'}`,
+      hint: canPickFromShelf && isRequested ? 'Взять посылку' : '',
+    });
+  }
+
+  // 4. Стеллажи хранения (подсказка только когда в руках посылка для отправки на склад)
   for (const shelf of shippingState.shelvingUnits) {
     const shelfId = shelf.userData?.furnitureId;
     if (!shelfId) {
       continue;
     }
-    const shelfHint = heldParcel?.labelApplied ? 'Поставить посылку на стеллаж' : '';
+    const shelfHint =
+      heldParcel?.labelApplied && !heldParcel.isPickupHold
+        ? 'Поставить посылку на стеллаж'
+        : '';
     updateInteractiveObject(shelfId, {hint: shelfHint});
   }
 
@@ -590,6 +884,11 @@ function handleShippingZoneInteract() {
     return;
   }
 
+  if (shippingState.heldScanner) {
+    showToast('Сначала верните сканер штрихкодов на подставку.', 'error');
+    return;
+  }
+
   if (shippingState.deskParcel) {
     showToast('На рабочей зоне уже стоит посылка.', 'error');
     return;
@@ -597,6 +896,11 @@ function handleShippingZoneInteract() {
 
   if (!shippingState.heldParcel) {
     showToast('У вас в руках нет упакованной посылки.', 'error');
+    return;
+  }
+
+  if (shippingState.heldParcel.isPickupHold) {
+    showToast('Эту посылку нужно поставить в синюю зону выдачи рядом со сканером!', 'error');
     return;
   }
 
@@ -795,6 +1099,211 @@ function pickupDeskParcel(parcel) {
   syncInteractionHints();
 }
 
+function removeParcelFromShelfOccupancy(parcelId) {
+  for (const [key, list] of shippingState.shelfOccupancy.entries()) {
+    const next = list.filter((seg) => seg.parcelId !== parcelId);
+    if (next.length !== list.length) {
+      shippingState.shelfOccupancy.set(key, next);
+    }
+  }
+}
+
+function handlePickupZoneInteract() {
+  if (shippingState.heldLabel) {
+    showToast('Сначала завершите работу с этикеткой.', 'error');
+    return;
+  }
+  if (shippingState.heldScanner) {
+    showToast('Сначала верните сканер штрихкодов на подставку.', 'error');
+    return;
+  }
+  if (shippingState.pickupDeskParcel) {
+    showToast('В зоне выдачи уже стоит посылка.', 'error');
+    return;
+  }
+  if (!shippingState.heldParcel) {
+    showToast('Возьмите нужную посылку со стеллажа для выдачи.', 'info');
+    return;
+  }
+  if (!shippingState.heldParcel.isPickupHold) {
+    showToast('Новую посылку для отправки поставьте в жёлтую зону у принтера!', 'error');
+    return;
+  }
+
+  const parcel = shippingState.heldParcel;
+  shippingState.heldParcel = null;
+  shippingState.pickupDeskParcel = parcel;
+
+  if (parcel.model.parent !== shippingState.scene) {
+    shippingState.scene.add(parcel.model);
+  }
+
+  const targetPos = new THREE.Vector3(
+    PICKUP_DESK_POS.x,
+    PICKUP_DESK_POS.y + 0.004,
+    PICKUP_DESK_POS.z,
+  );
+  const targetQuat = new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(0, PICKUP_DESK_PARCEL_YAW, 0),
+  );
+
+  setRaycastIgnored(parcel.model, false);
+  startSettleAnimation(parcel.model, targetPos, targetQuat, PLACE_SETTLE_DURATION_S);
+
+  registerInteractiveObject(parcel.model, {
+    id: parcel.id,
+    type: 'parcel',
+    label: `Выдача: ${parcel.orderNumber || 'Посылка'}`.trim(),
+    hint: '',
+    maxDistance: 2.6,
+    enabled: true,
+  });
+
+  showToast(
+    `Посылка ${parcel.orderNumber || ''} на месте. Возьмите сканер штрихкодов и отсканируйте её.`,
+    'info',
+  );
+  syncInteractionHints();
+}
+
+function returnScannerToCradle(showMessage = false) {
+  const gun = shippingState.scannerGunObj;
+  const cradle = shippingState.scannerObj;
+  if (!gun || !cradle) {
+    shippingState.heldScanner = false;
+    return;
+  }
+
+  if (shippingState.scannerLaserMesh) {
+    shippingState.scannerLaserMesh.visible = false;
+  }
+  if (shippingState.scannerHitLineMesh) {
+    shippingState.scannerHitLineMesh.visible = false;
+  }
+
+  shippingState.heldScanner = false;
+  shippingState.isScanningBarcode = false;
+  shippingState.scanElapsed = 0;
+  shippingState.scanTargetParcel = null;
+
+  cradle.updateMatrixWorld();
+  const targetWorldPos = shippingState.scannerGunHomeLocalPos
+    .clone()
+    .applyMatrix4(cradle.matrixWorld);
+  const cradleWorldQuat = cradle.getWorldQuaternion(new THREE.Quaternion());
+  const targetWorldQuat = cradleWorldQuat.multiply(shippingState.scannerGunHomeLocalQuat);
+
+  startSettleAnimation(gun, targetWorldPos, targetWorldQuat, PLACE_SETTLE_DURATION_S, () => {
+    cradle.add(gun);
+    gun.position.copy(shippingState.scannerGunHomeLocalPos);
+    gun.quaternion.copy(shippingState.scannerGunHomeLocalQuat);
+    setRaycastIgnored(gun, false);
+    syncInteractionHints();
+  });
+
+  if (showMessage) {
+    showToast('Сканер штрихкодов возвращён на подставку.', 'info');
+  }
+  syncInteractionHints();
+}
+
+function handleBarcodeScannerInteract() {
+  if (!shippingState.scannerObj || !shippingState.scannerGunObj) {
+    return;
+  }
+  if (shippingState.isScanningBarcode) {
+    return;
+  }
+
+  if (shippingState.heldScanner) {
+    returnScannerToCradle(true);
+    return;
+  }
+
+  if (shippingState.heldParcel || shippingState.heldLabel) {
+    showToast('Освободите руки, прежде чем брать сканер штрихкодов.', 'error');
+    return;
+  }
+
+  const gun = shippingState.scannerGunObj;
+  shippingState.scannerObj.updateMatrixWorld();
+  const worldPos = gun.getWorldPosition(new THREE.Vector3());
+  const worldQuat = gun.getWorldQuaternion(new THREE.Quaternion());
+
+  shippingState.scene.add(gun);
+  gun.position.copy(worldPos);
+  gun.quaternion.copy(worldQuat);
+  setRaycastIgnored(gun, true);
+  shippingState.settleAnimations = shippingState.settleAnimations.filter(
+    (anim) => anim.object !== gun,
+  );
+
+  shippingState.heldScanner = true;
+
+  if (shippingState.pickupDeskParcel && !shippingState.pickupDeskParcel.scannedForPickup) {
+    showToast('Сканер в руках! Наведите на посылку у сканера и отсканируйте штрихкод.', 'info');
+  } else {
+    showToast('Сканер штрихкодов в руках.', 'info');
+  }
+  syncInteractionHints();
+}
+
+function startBarcodeScan(parcel) {
+  if (!parcel || !parcel.model || shippingState.isScanningBarcode) {
+    return;
+  }
+  if (parcel.scannedForPickup) {
+    showToast('Штрихкод этой посылки уже отсканирован — передайте её клиенту!', 'info');
+    return;
+  }
+
+  shippingState.isScanningBarcode = true;
+  shippingState.scanElapsed = 0;
+  shippingState.scanTargetParcel = parcel;
+
+  if (shippingState.scannerLaserMesh) {
+    shippingState.scannerLaserMesh.visible = true;
+  }
+  if (shippingState.scannerHitLineMesh) {
+    shippingState.scannerHitLineMesh.visible = true;
+  }
+  syncInteractionHints();
+}
+
+function pickupMatchingShelfParcel(stored) {
+  if (!stored || !stored.model) {
+    return;
+  }
+
+  if (shippingState.heldParcel || shippingState.heldLabel || shippingState.heldScanner) {
+    showToast('Сначала освободите руки.', 'error');
+    return;
+  }
+  if (shippingState.pickupDeskParcel) {
+    showToast('В зоне выдачи уже стоит посылка — сначала завершите её выдачу.', 'error');
+    return;
+  }
+
+  shippingState.shippedParcels = shippingState.shippedParcels.filter((p) => p.id !== stored.id);
+  removeParcelFromShelfOccupancy(stored.id);
+
+  stored.isPickupHold = true;
+  stored.scannedForPickup = false;
+  shippingState.heldParcel = stored;
+
+  unregisterInteractiveObject(stored.model);
+  setRaycastIgnored(stored.model, true);
+  shippingState.settleAnimations = shippingState.settleAnimations.filter(
+    (anim) => anim.object !== stored.model,
+  );
+
+  showToast(
+    `Посылка ${stored.orderNumber || ''} взята со стеллажа. Отнесите её в зону выдачи рядом со сканером.`,
+    'success',
+  );
+  syncInteractionHints();
+}
+
 function handleParcelInteract(context) {
   const parcelId = context?.object?.userData?.parcelId || context?.id;
   if (!parcelId) {
@@ -810,8 +1319,34 @@ function handleParcelInteract(context) {
     return;
   }
 
+  if (shippingState.pickupDeskParcel && shippingState.pickupDeskParcel.id === parcelId) {
+    if (shippingState.heldScanner) {
+      startBarcodeScan(shippingState.pickupDeskParcel);
+    } else if (shippingState.pickupDeskParcel.scannedForPickup) {
+      showToast(
+        `Посылка ${shippingState.pickupDeskParcel.orderNumber || ''} отсканирована! Подойдите к клиенту и выдайте её.`,
+        'success',
+      );
+    } else {
+      showToast('Возьмите сканер штрихкодов со стола и отсканируйте штрихкод на коробке.', 'info');
+    }
+    return;
+  }
+
   const stored = shippingState.shippedParcels.find((p) => p.id === parcelId);
   if (stored) {
+    if (shippingState.pickupTarget) {
+      if (isParcelMatchingPickupTarget(stored, shippingState.pickupTarget)) {
+        pickupMatchingShelfParcel(stored);
+      } else {
+        showToast(
+          `Это посылка ${stored.orderNumber || ''}, а клиенту нужна ${shippingState.pickupTarget.orderNumber || ''}.`,
+          'info',
+        );
+      }
+      return;
+    }
+
     showToast(
       `Посылка ${stored.orderNumber || ''} оформлена и отправлена (трек: ${stored.trackingNumber || '—'}).`,
       'info',
@@ -932,6 +1467,10 @@ function handleShelvingInteract(context) {
   }
 
   const parcel = shippingState.heldParcel;
+  if (parcel.isPickupHold) {
+    showToast('Поставьте эту посылку в синюю зону выдачи рядом со сканером штрихкодов!', 'error');
+    return;
+  }
   if (!parcel.labelApplied || parcel.state !== PARCEL_STATES.LABELED) {
     showToast(
       'Нельзя отправить посылку без этикетки! Поставьте её на стол у принтера и наклейте этикетку.',
@@ -996,8 +1535,33 @@ function getActionButtonLabelForTarget(selected) {
   }
   const {id, type} = selected.entry;
 
-  if (id === 'ShippingDeskZone' && shippingState.heldParcel && !shippingState.deskParcel) {
+  if (
+    id === 'ShippingDeskZone' &&
+    shippingState.heldParcel &&
+    !shippingState.heldParcel.isPickupHold &&
+    !shippingState.deskParcel
+  ) {
     return 'Поставить посылку';
+  }
+  if (
+    id === 'PickupDeskZone' &&
+    shippingState.heldParcel?.isPickupHold &&
+    !shippingState.pickupDeskParcel
+  ) {
+    return 'Поставить на выдачу';
+  }
+  if (type === 'barcode_scanner' && !shippingState.isScanningBarcode) {
+    if (shippingState.heldScanner) {
+      return 'Вернуть сканер';
+    }
+    if (
+      !shippingState.heldParcel &&
+      !shippingState.heldLabel &&
+      shippingState.pickupDeskParcel &&
+      !shippingState.pickupDeskParcel.scannedForPickup
+    ) {
+      return 'Взять сканер';
+    }
   }
   if (
     type === 'label_printer' &&
@@ -1012,15 +1576,41 @@ function getActionButtonLabelForTarget(selected) {
   if (type === 'shipping_label' && shippingState.printerLabel && !shippingState.heldLabel) {
     return 'Забрать этикетку';
   }
-  if (type === 'parcel' && shippingState.deskParcel?.id === id) {
-    if (shippingState.heldLabel) {
-      return 'Наклеить этикетку';
+  if (type === 'parcel') {
+    if (shippingState.deskParcel?.id === id) {
+      if (shippingState.heldLabel) {
+        return 'Наклеить этикетку';
+      }
+      if (shippingState.deskParcel.labelApplied && !shippingState.heldParcel) {
+        return 'Взять посылку';
+      }
     }
-    if (shippingState.deskParcel.labelApplied && !shippingState.heldParcel) {
+    if (
+      shippingState.pickupDeskParcel?.id === id &&
+      shippingState.heldScanner &&
+      !shippingState.pickupDeskParcel.scannedForPickup &&
+      !shippingState.isScanningBarcode
+    ) {
+      return 'Сканировать штрихкод';
+    }
+    const stored = shippingState.shippedParcels.find((p) => p.id === id);
+    if (
+      stored &&
+      shippingState.pickupTarget &&
+      !shippingState.heldParcel &&
+      !shippingState.heldLabel &&
+      !shippingState.heldScanner &&
+      !shippingState.pickupDeskParcel &&
+      isParcelMatchingPickupTarget(stored, shippingState.pickupTarget)
+    ) {
       return 'Взять посылку';
     }
   }
-  if (type === 'shelving' && shippingState.heldParcel?.labelApplied) {
+  if (
+    type === 'shelving' &&
+    shippingState.heldParcel?.labelApplied &&
+    !shippingState.heldParcel.isPickupHold
+  ) {
     return 'Поставить на стеллаж';
   }
   return null;
@@ -1104,10 +1694,24 @@ export function canStartNewPacking() {
   if (!shippingState.initialized) {
     return {allowed: true, reason: ''};
   }
+  if (shippingState.heldScanner || shippingState.isScanningBarcode) {
+    return {
+      allowed: false,
+      reason: 'Сначала завершите сканирование посылки и верните сканер штрихкодов.',
+    };
+  }
+  if (shippingState.pickupDeskParcel) {
+    return {
+      allowed: false,
+      reason: 'Сначала выдайте подготовленную посылку ожидающему клиенту.',
+    };
+  }
   if (shippingState.heldParcel) {
     return {
       allowed: false,
-      reason: 'Сначала завершите отправку посылки в руках (наклейте этикетку и поставьте на стеллаж).',
+      reason: shippingState.heldParcel.isPickupHold
+        ? 'Сначала завершите выдачу посылки в руках.'
+        : 'Сначала завершите отправку посылки в руках (наклейте этикетку и поставьте на стеллаж).',
     };
   }
   if (shippingState.heldLabel || shippingState.printerLabel || shippingState.isPrinting) {
@@ -1123,6 +1727,94 @@ export function canStartNewPacking() {
     };
   }
   return {allowed: true, reason: ''};
+}
+
+/**
+ * Возвращает список всех посылок, размещённых на стеллажах хранения.
+ * @returns {Array<{ id: string, orderId: string | null, orderNumber: string, trackingNumber: string, weight: number }>}
+ */
+export function getShippedParcelsInfo() {
+  return shippingState.shippedParcels.map((parcel) => ({
+    id: parcel.id,
+    orderId: parcel.orderId || null,
+    orderNumber: parcel.orderNumber || '',
+    trackingNumber: parcel.trackingNumber || '',
+    weight: Number(parcel.weight) || 0.6,
+  }));
+}
+
+/**
+ * Устанавливает текущую искомую посылку для клиента, ожидающего выдачи/получения.
+ * @param {{ orderNumber?: string, trackingNumber?: string, parcelId?: string, customerName?: string } | null} target
+ */
+export function setActivePickupTarget(target) {
+  shippingState.pickupTarget = target
+    ? {
+        orderNumber: target.orderNumber || '',
+        trackingNumber: target.trackingNumber || '',
+        parcelId: target.parcelId || null,
+        customerName: target.customerName || '',
+      }
+    : null;
+  syncInteractionHints();
+}
+
+/**
+ * Возвращает текущий прогресс поиска, сканирования и подготовки посылки к выдаче.
+ */
+export function getPickupWorkflowStatus() {
+  const target = shippingState.pickupTarget;
+  const hasHeldTargetParcel = Boolean(
+    shippingState.heldParcel?.isPickupHold &&
+      (!target || isParcelMatchingPickupTarget(shippingState.heldParcel, target)),
+  );
+  const hasDeskParcel = Boolean(shippingState.pickupDeskParcel);
+  const deskParcelMatchesTarget = Boolean(
+    shippingState.pickupDeskParcel &&
+      (!target || isParcelMatchingPickupTarget(shippingState.pickupDeskParcel, target)),
+  );
+  const isScanned = Boolean(
+    deskParcelMatchesTarget && shippingState.pickupDeskParcel?.scannedForPickup,
+  );
+  const onShelfMatch = Boolean(
+    target && shippingState.shippedParcels.some((p) => isParcelMatchingPickupTarget(p, target)),
+  );
+
+  return {
+    targetOrderNumber: target?.orderNumber || '',
+    hasHeldTargetParcel,
+    hasDeskParcel,
+    deskParcelMatchesTarget,
+    isScanned,
+    heldScanner: shippingState.heldScanner,
+    isScanningBarcode: shippingState.isScanningBarcode,
+    matchingShelfParcelExists: onShelfMatch || hasHeldTargetParcel || deskParcelMatchesTarget,
+  };
+}
+
+/**
+ * Завершает выдачу отсканированной посылки клиенту (удаляет 3D-коробку со стойки выдачи).
+ * @returns {{ success: boolean, parcel: object | null }}
+ */
+export function completePickupHandover() {
+  const parcel = shippingState.pickupDeskParcel;
+  if (!parcel || !parcel.scannedForPickup) {
+    return {success: false, parcel: null};
+  }
+
+  shippingState.pickupDeskParcel = null;
+  shippingState.pickupTarget = null;
+
+  if (shippingState.heldScanner && !shippingState.isScanningBarcode) {
+    returnScannerToCradle(false);
+  }
+
+  if (parcel.model) {
+    unregisterInteractiveObject(parcel.model);
+  }
+  removeParcel(parcel.id);
+  syncInteractionHints();
+  return {success: true, parcel};
 }
 
 /**
@@ -1177,6 +1869,68 @@ export function updateShipping(deltaTime) {
     const followAlpha = 1 - Math.exp(-CARRY_FOLLOW_SPEED * dt);
     shippingState.heldLabel.group.position.lerp(shippingState.tempPos, followAlpha);
     shippingState.heldLabel.group.quaternion.slerp(shippingState.tempQuat, followAlpha);
+  }
+
+  // 2b. Позиционирование ручного сканера штрихкодов в руке и анимация лазерного сканирования
+  if (shippingState.heldScanner && shippingState.scannerGunObj) {
+    let aimPitch = 0.18;
+    let aimYaw = Math.PI + 0.16;
+    let aimForward = 0.44;
+    if (shippingState.isScanningBarcode) {
+      shippingState.scanElapsed += dt;
+      const scanRatio = clamp(shippingState.scanElapsed / BARCODE_SCAN_DURATION_S, 0, 1);
+      const sweep = Math.sin(scanRatio * Math.PI * 3.0);
+      aimPitch = 0.36 + sweep * 0.06;
+      aimYaw = Math.PI + 0.12 + sweep * 0.14;
+      aimForward = 0.48;
+
+      const targetParcel = shippingState.scanTargetParcel;
+      if (shippingState.scannerHitLineMesh && targetParcel?.model) {
+        const boxTopY = getBoxTopLocalY(targetParcel) + 0.011;
+        shippingState.scannerHitLineMesh.visible = true;
+        shippingState.scannerHitLineMesh.position.set(
+          targetParcel.model.position.x + sweep * 0.045,
+          targetParcel.model.position.y + boxTopY,
+          targetParcel.model.position.z + sweep * 0.02,
+        );
+        shippingState.scannerHitLineMesh.rotation.y = PICKUP_DESK_PARCEL_YAW;
+      }
+
+      if (scanRatio >= 1) {
+        shippingState.isScanningBarcode = false;
+        if (shippingState.scannerLaserMesh) {
+          shippingState.scannerLaserMesh.visible = false;
+        }
+        if (shippingState.scannerHitLineMesh) {
+          shippingState.scannerHitLineMesh.visible = false;
+        }
+        if (targetParcel) {
+          targetParcel.scannedForPickup = true;
+          showToast(
+            `Штрихкод ${targetParcel.trackingNumber || targetParcel.orderNumber} подтверждён! Выдайте посылку клиенту.`,
+            'success',
+          );
+        }
+        shippingState.scanTargetParcel = null;
+        returnScannerToCradle(false);
+      }
+    }
+
+    if (shippingState.heldScanner) {
+      getCameraHeldTransform(
+        0.22,
+        -0.25,
+        aimForward,
+        aimPitch,
+        aimYaw,
+        0.04,
+        shippingState.tempPos,
+        shippingState.tempQuat,
+      );
+      const followAlpha = 1 - Math.exp(-CARRY_FOLLOW_SPEED * dt);
+      shippingState.scannerGunObj.position.lerp(shippingState.tempPos, followAlpha);
+      shippingState.scannerGunObj.quaternion.slerp(shippingState.tempQuat, followAlpha);
+    }
   }
 
   // 3. Анимация печати на принтере и выезда 3D-этикетки
@@ -1250,9 +2004,14 @@ export function updateShipping(deltaTime) {
     setObjectEmissive(shippingState.printerLabel.group, 0xfbbf24, glow);
   }
 
-  // 4. Мягкая подсветка зоны выкладки, когда игрок держит коробку
+  // 4. Мягкая подсветка зон выкладки на стойке
   if (shippingState.deskZoneBorderMat) {
-    if (shippingState.heldParcel && !shippingState.deskParcel && !shippingState.heldParcel.labelApplied) {
+    if (
+      shippingState.heldParcel &&
+      !shippingState.heldParcel.isPickupHold &&
+      !shippingState.deskParcel &&
+      !shippingState.heldParcel.labelApplied
+    ) {
       shippingState.deskZoneBorderMat.emissiveIntensity =
         0.38 + 0.28 * Math.sin(shippingState.pulseTime * 4.2);
     } else {
@@ -1260,7 +2019,16 @@ export function updateShipping(deltaTime) {
     }
   }
 
-  // 5. Плавная укладка на стол или полку стеллажа
+  if (shippingState.pickupZoneBorderMat) {
+    if (shippingState.heldParcel?.isPickupHold && !shippingState.pickupDeskParcel) {
+      shippingState.pickupZoneBorderMat.emissiveIntensity =
+        0.42 + 0.3 * Math.sin(shippingState.pulseTime * 4.5);
+    } else {
+      shippingState.pickupZoneBorderMat.emissiveIntensity = 0.14;
+    }
+  }
+
+  // 5. Плавная укладка на стол, полку стеллажа или возврат сканера
   if (shippingState.settleAnimations.length > 0) {
     const remaining = [];
     for (const anim of shippingState.settleAnimations) {
@@ -1290,6 +2058,9 @@ export function getShippingState() {
     initialized: shippingState.initialized,
     hasHeldParcel: Boolean(shippingState.heldParcel),
     hasDeskParcel: Boolean(shippingState.deskParcel),
+    hasPickupDeskParcel: Boolean(shippingState.pickupDeskParcel),
+    hasHeldScanner: shippingState.heldScanner,
+    isScanningBarcode: shippingState.isScanningBarcode,
     hasPrinterLabel: Boolean(shippingState.printerLabel),
     hasHeldLabel: Boolean(shippingState.heldLabel),
     isPrinting: shippingState.isPrinting,
@@ -1325,6 +2096,40 @@ export function disposeShipping() {
   shippingState.deskZonePadDisposables = [];
   shippingState.deskZoneBorderMat = null;
 
+  if (shippingState.pickupZoneObj) {
+    unregisterInteractiveObject(shippingState.pickupZoneObj);
+    if (shippingState.pickupZoneObj.parent) {
+      shippingState.pickupZoneObj.parent.remove(shippingState.pickupZoneObj);
+    }
+    shippingState.pickupZoneObj = null;
+  }
+
+  for (const res of shippingState.pickupZoneDisposables) {
+    res?.dispose?.();
+  }
+  shippingState.pickupZoneDisposables = [];
+  shippingState.pickupZoneBorderMat = null;
+
+  if (shippingState.scannerLaserMesh?.parent) {
+    shippingState.scannerLaserMesh.parent.remove(shippingState.scannerLaserMesh);
+  }
+  if (shippingState.scannerHitLineMesh?.parent) {
+    shippingState.scannerHitLineMesh.parent.remove(shippingState.scannerHitLineMesh);
+  }
+  for (const res of shippingState.scannerDisposables) {
+    res?.dispose?.();
+  }
+  shippingState.scannerDisposables = [];
+  shippingState.scannerLaserMesh = null;
+  shippingState.scannerHitLineMesh = null;
+
+  if (shippingState.scannerGunObj && shippingState.scannerObj) {
+    shippingState.scannerObj.add(shippingState.scannerGunObj);
+    shippingState.scannerGunObj.position.copy(shippingState.scannerGunHomeLocalPos);
+    shippingState.scannerGunObj.quaternion.copy(shippingState.scannerGunHomeLocalQuat);
+    setRaycastIgnored(shippingState.scannerGunObj, false);
+  }
+
   if (shippingState.printerLedMesh) {
     setObjectEmissive(shippingState.printerLedMesh, 0x000000, 0);
   }
@@ -1348,6 +2153,7 @@ export function disposeShipping() {
   const parcelsToRemove = [
     shippingState.heldParcel,
     shippingState.deskParcel,
+    shippingState.pickupDeskParcel,
     ...shippingState.shippedParcels,
   ].filter(Boolean);
   for (const parcel of parcelsToRemove) {
@@ -1357,6 +2163,12 @@ export function disposeShipping() {
 
   shippingState.heldParcel = null;
   shippingState.deskParcel = null;
+  shippingState.pickupDeskParcel = null;
+  shippingState.pickupTarget = null;
+  shippingState.heldScanner = false;
+  shippingState.isScanningBarcode = false;
+  shippingState.scanElapsed = 0;
+  shippingState.scanTargetParcel = null;
   shippingState.shippedParcels = [];
   shippingState.shelfOccupancy.clear();
   shippingState.settleAnimations = [];
@@ -1365,6 +2177,8 @@ export function disposeShipping() {
   shippingState.printerObj = null;
   shippingState.printerHiddenDummyMesh = null;
   shippingState.printerLedMesh = null;
+  shippingState.scannerObj = null;
+  shippingState.scannerGunObj = null;
   shippingState.shelvingUnits = [];
   shippingState.scene = null;
   shippingState.camera = null;
@@ -1410,8 +2224,11 @@ export function initShipping(options = {}) {
 
   findSceneFurnitureObjects();
   createDeskDropZone();
+  createPickupDropZone();
 
   registerInteractionHandler('shipping_zone', handleShippingZoneInteract);
+  registerInteractionHandler('pickup_zone', handlePickupZoneInteract);
+  registerInteractionHandler('barcode_scanner', handleBarcodeScannerInteract);
   registerInteractionHandler('label_printer', handleLabelPrinterInteract);
   registerInteractionHandler('shipping_label', handlePrintedLabelInteract);
   registerInteractionHandler('parcel', handleParcelInteract);
@@ -1422,6 +2239,10 @@ export function initShipping(options = {}) {
   return {
     pickupParcel: pickupSealedParcel,
     canStartNewPacking,
+    getShippedParcelsInfo,
+    setActivePickupTarget,
+    getPickupWorkflowStatus,
+    completePickupHandover,
     update: updateShipping,
     getState: getShippingState,
     dispose: disposeShipping,

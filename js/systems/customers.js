@@ -19,6 +19,12 @@ import {
 } from './orders.js';
 import {rewardCustomerService} from './economy.js';
 import {
+  completePickupHandover,
+  getPickupWorkflowStatus,
+  getShippedParcelsInfo,
+  setActivePickupTarget,
+} from './shipping.js';
+import {
   clearSelectedInteraction,
   getInteractionState,
   interactWithSelectedObject,
@@ -611,6 +617,9 @@ function createCustomerModel(appearance, requestType) {
   };
 
   const holdsSendBox = requestType === CUSTOMER_REQUEST_TYPES.SEND_PARCEL;
+  const canHoldReturnBox =
+    requestType === CUSTOMER_REQUEST_TYPES.PICKUP_ORDER ||
+    requestType === CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL;
   const holdsPhone =
     !holdsSendBox && requestType === CUSTOMER_REQUEST_TYPES.DELIVERY_INFO;
 
@@ -618,7 +627,7 @@ function createCustomerModel(appearance, requestType) {
   const rightArm = buildArm(1, holdsSendBox || holdsPhone);
 
   let heldPropGroup = null;
-  if (holdsSendBox) {
+  if (holdsSendBox || canHoldReturnBox) {
     heldPropGroup = new THREE.Group();
     heldPropGroup.position.set(-0.07, -0.24, 0.09);
     const boxMat = trackMat(
@@ -640,6 +649,9 @@ function createCustomerModel(appearance, requestType) {
     );
     tapeStrip.position.y = 0.082;
     heldPropGroup.add(tapeStrip);
+    if (canHoldReturnBox) {
+      heldPropGroup.visible = false;
+    }
     rightArm.forearmPivot.add(heldPropGroup);
   } else if (holdsPhone) {
     heldPropGroup = new THREE.Group();
@@ -896,32 +908,54 @@ function buildCustomerRequestPayload(requestType) {
     requestType === CUSTOMER_REQUEST_TYPES.PICKUP_ORDER ||
     requestType === CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL
   ) {
-    const existingShipped = getAllOrders({status: ORDER_STATUSES.SHIPPED});
-    const existingReady = getAllOrders({status: ORDER_STATUSES.READY_TO_SHIP});
-    const linked = existingShipped[0] || existingReady[0] || null;
-    const code = linked?.orderNumber || `PP-${1040 + Math.floor(Math.random() * 850)}`;
+    const shelfParcels = getShippedParcelsInfo();
+    const shouldMatchShelf = shelfParcels.length > 0 && Math.random() < 0.72;
+    const matchedParcel = shouldMatchShelf ? pickRandom(shelfParcels) : null;
+    const linkedOrder = matchedParcel?.orderId
+      ? getOrderById(matchedParcel.orderId)
+      : null;
+
+    let code = matchedParcel?.orderNumber || '';
+    if (!code) {
+      for (let attempt = 0; attempt < 15; attempt += 1) {
+        const candidate = `PP-${1040 + Math.floor(Math.random() * 850)}`;
+        if (!shelfParcels.some((p) => p.orderNumber === candidate)) {
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) {
+        code = `PP-${1900 + Math.floor(Math.random() * 99)}`;
+      }
+    }
+
     const cellNum = Math.floor(1 + Math.random() * 24);
-    const tracking = `TRK-${Math.floor(100000 + Math.random() * 899999)}`;
+    const tracking =
+      matchedParcel?.trackingNumber || `TRK-${Math.floor(100000 + Math.random() * 899999)}`;
 
     if (requestType === CUSTOMER_REQUEST_TYPES.PICKUP_ORDER) {
       return {
         orderData: {
-          linkedOrderId: linked?.id || null,
+          linkedOrderId: linkedOrder?.id || matchedParcel?.orderId || null,
+          targetParcelId: matchedParcel?.id || null,
           orderNumber: code,
           trackingNumber: tracking,
           cellNumber: cellNum,
-          itemsCount: linked?.totalItemsCount || Math.floor(1 + Math.random() * 3),
+          itemsCount: linkedOrder?.totalItemsCount || Math.floor(1 + Math.random() * 3),
+          expectedInStock: Boolean(matchedParcel),
         },
-        speechText: `Добрый день! Я за заказом ${code} (ячейка №${cellNum}). Подтвердите выдачу, пожалуйста.`,
+        speechText: `Добрый день! Я за заказом ${code} (трек ${tracking}). Проверьте, пожалуйста, есть ли посылка на складе?`,
       };
     }
 
     return {
       orderData: {
-        linkedOrderId: linked?.id || null,
+        linkedOrderId: linkedOrder?.id || matchedParcel?.orderId || null,
+        targetParcelId: matchedParcel?.id || null,
         orderNumber: code,
         trackingNumber: tracking,
-        itemsCount: linked?.totalItemsCount || 1,
+        itemsCount: linkedOrder?.totalItemsCount || 1,
+        expectedInStock: Boolean(matchedParcel),
       },
       speechText: `Здравствуйте! Мне пришла посылка по трек-номеру ${tracking} (заказ ${code}). Можно получить?`,
     };
@@ -1003,6 +1037,7 @@ function createCustomerEntity(slotIndex) {
     queueIndex: slotIndex,
     waypoints,
     walkSpeed: customersState.config.walkSpeed * randomRange(0.92, 1.08),
+    checkingStorage: false,
     notifiedAtCounter: false,
     nodTimer: 0,
     doorPushAmount: 0,
@@ -1117,11 +1152,22 @@ function sendCustomerToExit(customer, accepted) {
     return;
   }
 
-  if (accepted && customer.requestType === CUSTOMER_REQUEST_TYPES.SEND_PARCEL && customer.parts.heldPropGroup) {
-    customer.parts.heldPropGroup.visible = false;
-    if (customer.parts.rightArmPivot && customer.parts.rightForearmPivot) {
-      customer.parts.rightArmPivot.rotation.x = 0;
-      customer.parts.rightForearmPivot.rotation.x = 0;
+  if (accepted && customer.parts.heldPropGroup) {
+    if (customer.requestType === CUSTOMER_REQUEST_TYPES.SEND_PARCEL) {
+      customer.parts.heldPropGroup.visible = false;
+      if (customer.parts.rightArmPivot && customer.parts.rightForearmPivot) {
+        customer.parts.rightArmPivot.rotation.x = 0;
+        customer.parts.rightForearmPivot.rotation.x = 0;
+      }
+    } else if (
+      customer.requestType === CUSTOMER_REQUEST_TYPES.PICKUP_ORDER ||
+      customer.requestType === CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL
+    ) {
+      customer.parts.heldPropGroup.visible = true;
+      if (customer.parts.rightArmPivot && customer.parts.rightForearmPivot) {
+        customer.parts.rightArmPivot.rotation.x = -0.35;
+        customer.parts.rightForearmPivot.rotation.x = -0.95;
+      }
     }
   }
 
@@ -1182,6 +1228,70 @@ export function closeCustomerDialog(resumeControls = true) {
   }
 }
 
+function handleStartStorageCheck(customer) {
+  if (!customer) {
+    closeCustomerDialog(true);
+    return;
+  }
+
+  customer.checkingStorage = true;
+  setActivePickupTarget({
+    orderNumber: customer.orderData?.orderNumber || '',
+    trackingNumber: customer.orderData?.trackingNumber || '',
+    parcelId: customer.orderData?.targetParcelId || null,
+    customerName: customer.name,
+  });
+
+  closeCustomerDialog(true);
+  showNotification(
+    `Проверьте стеллажи: найдите посылку ${customer.orderData?.orderNumber || ''}, отсканируйте её на стойке и выдайте клиенту.`,
+    'info',
+  );
+}
+
+function handleMissingParcelReport(customer) {
+  if (!customer) {
+    closeCustomerDialog(true);
+    return;
+  }
+
+  const wf = getPickupWorkflowStatus();
+  if (wf.hasHeldTargetParcel || wf.hasDeskParcel) {
+    showNotification(
+      'Эта посылка уже у вас! Поставьте её в синюю зону у сканера, отсканируйте и выдайте клиенту.',
+      'info',
+    );
+    return;
+  }
+
+  setActivePickupTarget(null);
+  showNotification(
+    `Вы сообщили клиенту ${customer.name}, что посылки ${customer.orderData?.orderNumber || ''} нет на складе.`,
+    'info',
+  );
+  closeCustomerDialog(true);
+  sendCustomerToExit(customer, false);
+}
+
+function handlePickupHandoverDecision(customer) {
+  if (!customer) {
+    closeCustomerDialog(true);
+    return;
+  }
+
+  const handover = completePickupHandover();
+  if (!handover.success) {
+    showNotification(
+      'Сначала поставьте посылку в зону выдачи и отсканируйте её штрихкод!',
+      'info',
+    );
+    return;
+  }
+
+  setActivePickupTarget(null);
+  handleCustomerDecision(customer, true);
+}
+
 function handleCustomerDecision(customer, accepted) {
   if (!customer) {
     closeCustomerDialog(true);
@@ -1225,7 +1335,7 @@ function handleCustomerDecision(customer, accepted) {
       });
       const bonusText = reward?.success ? ` (+${Math.round(reward.transaction.amount)} ₽)` : '';
       showNotification(
-        `Запрос клиента ${customer.name} (${customer.orderData?.orderNumber || ''}) выполнен${bonusText}.`,
+        `Посылка ${customer.orderData?.orderNumber || ''} выдана клиенту ${customer.name}${bonusText}.`,
         'success',
       );
     } else {
@@ -1291,9 +1401,30 @@ function openCustomerDialog(customer) {
 
   header.append(nameEl, badgeEl);
 
+  const isPickupRequest =
+    customer.requestType === CUSTOMER_REQUEST_TYPES.PICKUP_ORDER ||
+    customer.requestType === CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL;
+  const pickupWf = isPickupRequest && customer.checkingStorage ? getPickupWorkflowStatus() : null;
+
   const speechEl = document.createElement('p');
   speechEl.className = 'customer-dialog-speech';
-  speechEl.textContent = customer.speechText;
+  if (isPickupRequest && customer.checkingStorage && pickupWf) {
+    if (pickupWf.isScanned) {
+      speechEl.textContent =
+        'Отлично, это моя посылка! Штрихкод подтверждён, готов забрать.';
+    } else if (pickupWf.hasDeskParcel) {
+      speechEl.textContent =
+        'Посылка уже на стойке. Осталось отсканировать штрихкод сканером.';
+    } else if (pickupWf.hasHeldTargetParcel) {
+      speechEl.textContent =
+        'Вижу посылку у вас в руках! Поставьте её рядом со сканером и отсканируйте, пожалуйста.';
+    } else {
+      speechEl.textContent =
+        'Ну как, удалось найти мою посылку на стеллажах?';
+    }
+  } else {
+    speechEl.textContent = customer.speechText;
+  }
 
   const detailsEl = document.createElement('div');
   detailsEl.className = 'customer-dialog-details';
@@ -1311,12 +1442,20 @@ function openCustomerDialog(customer) {
     addDetail('Заказ', customer.orderData?.orderNumber || 'Новый');
     addDetail('Содержимое', customer.orderData?.itemsSummary || 'Товар');
     addDetail('Примерный вес', `${Number(customer.orderData?.totalWeight || 0.8).toFixed(2)} кг`);
-  } else if (customer.requestType === CUSTOMER_REQUEST_TYPES.PICKUP_ORDER) {
+  } else if (isPickupRequest) {
     addDetail('Заказ', customer.orderData?.orderNumber || 'PP-1040');
-    addDetail('Ячейка', `№${customer.orderData?.cellNumber || 1}`);
-  } else if (customer.requestType === CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL) {
     addDetail('Трек-номер', customer.orderData?.trackingNumber || 'TRK-100000');
-    addDetail('Заказ', customer.orderData?.orderNumber || 'PP-1040');
+    if (customer.checkingStorage && pickupWf) {
+      let checkStatusText = 'Проверьте стеллажи на наличие посылки';
+      if (pickupWf.isScanned) {
+        checkStatusText = 'Отсканирована ✓ (готова к выдаче)';
+      } else if (pickupWf.hasDeskParcel) {
+        checkStatusText = 'В зоне выдачи — отсканируйте штрихкод';
+      } else if (pickupWf.hasHeldTargetParcel) {
+        checkStatusText = 'В руках — поставьте в синюю зону у сканера';
+      }
+      addDetail('Статус проверки', checkStatusText);
+    }
   } else {
     addDetail('Отправление', customer.orderData?.trackingNumber || 'PP-2000');
     addDetail('Статус', customer.orderData?.deliveryStatus || 'в пути');
@@ -1326,19 +1465,54 @@ function openCustomerDialog(customer) {
   const actions = document.createElement('div');
   actions.className = 'customer-dialog-actions';
 
-  const acceptBtn = document.createElement('button');
-  acceptBtn.type = 'button';
-  acceptBtn.className = 'customer-dialog-btn customer-dialog-btn--accept';
-  acceptBtn.textContent = 'Принять';
-  acceptBtn.addEventListener('click', () => handleCustomerDecision(customer, true));
+  if (isPickupRequest) {
+    if (!customer.checkingStorage) {
+      actions.classList.add('customer-dialog-actions--single');
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'customer-dialog-btn customer-dialog-btn--check';
+      checkBtn.textContent = 'Ожидайте, проверяю';
+      checkBtn.addEventListener('click', () => handleStartStorageCheck(customer));
+      actions.appendChild(checkBtn);
+    } else if (pickupWf?.isScanned) {
+      actions.classList.add('customer-dialog-actions--single');
+      const issueBtn = document.createElement('button');
+      issueBtn.type = 'button';
+      issueBtn.className = 'customer-dialog-btn customer-dialog-btn--accept';
+      issueBtn.textContent = 'Выдать посылку';
+      issueBtn.addEventListener('click', () => handlePickupHandoverDecision(customer));
+      actions.appendChild(issueBtn);
+    } else {
+      const continueBtn = document.createElement('button');
+      continueBtn.type = 'button';
+      continueBtn.className = 'customer-dialog-btn customer-dialog-btn--check';
+      continueBtn.textContent = 'Продолжить проверку';
+      continueBtn.addEventListener('click', () => closeCustomerDialog(true));
 
-  const declineBtn = document.createElement('button');
-  declineBtn.type = 'button';
-  declineBtn.className = 'customer-dialog-btn customer-dialog-btn--decline';
-  declineBtn.textContent = 'Отказать';
-  declineBtn.addEventListener('click', () => handleCustomerDecision(customer, false));
+      const missingBtn = document.createElement('button');
+      missingBtn.type = 'button';
+      missingBtn.className = 'customer-dialog-btn customer-dialog-btn--missing';
+      missingBtn.textContent = 'Посылки нет на складе';
+      missingBtn.addEventListener('click', () => handleMissingParcelReport(customer));
 
-  actions.append(acceptBtn, declineBtn);
+      actions.append(continueBtn, missingBtn);
+    }
+  } else {
+    const acceptBtn = document.createElement('button');
+    acceptBtn.type = 'button';
+    acceptBtn.className = 'customer-dialog-btn customer-dialog-btn--accept';
+    acceptBtn.textContent = 'Принять';
+    acceptBtn.addEventListener('click', () => handleCustomerDecision(customer, true));
+
+    const declineBtn = document.createElement('button');
+    declineBtn.type = 'button';
+    declineBtn.className = 'customer-dialog-btn customer-dialog-btn--decline';
+    declineBtn.textContent = 'Отказать';
+    declineBtn.addEventListener('click', () => handleCustomerDecision(customer, false));
+
+    actions.append(acceptBtn, declineBtn);
+  }
+
   card.append(header, speechEl, detailsEl, actions);
   dialogsEl.appendChild(card);
 
@@ -1808,6 +1982,7 @@ export function disposeCustomers() {
   customersState.doorPivot = null;
   customersState.doorOpenDirection = 0;
   customersState.pendingSendOrderId = null;
+  setActivePickupTarget(null);
 
   if (customersState.rootGroup && customersState.rootGroup.parent) {
     customersState.rootGroup.parent.remove(customersState.rootGroup);
