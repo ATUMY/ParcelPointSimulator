@@ -6,8 +6,9 @@
  */
 
 import * as THREE from 'three';
-import {ORDER_STATUSES, updateOrderStatus} from './orders.js';
+import {ORDER_STATUSES, getOrderById, updateOrderStatus} from './orders.js';
 import {PARCEL_STATES, removeParcel, setParcelState} from './parcels.js';
+import {chargeLabelPrint, rewardShippedOrder} from './economy.js';
 import {
   clearSelectedInteraction,
   getInteractionState,
@@ -657,6 +658,12 @@ function handleLabelPrinterInteract() {
     return;
   }
 
+  const labelCharge = chargeLabelPrint(shippingState.deskParcel);
+  if (!labelCharge.success) {
+    showToast(labelCharge.reason || 'Недостаточно средств для печати этикетки.', 'error');
+    return;
+  }
+
   const labelObj = createPrintedLabelObject(shippingState.deskParcel);
   const printerPos = shippingState.printerObj
     ? shippingState.printerObj.position
@@ -963,6 +970,10 @@ function handleShelvingInteract(context) {
     updateOrderStatus(parcel.orderId, ORDER_STATUSES.SHIPPED);
   }
 
+  const orderData = parcel.orderId ? getOrderById(parcel.orderId) : null;
+  const reward = rewardShippedOrder(orderData, parcel);
+  const rewardTag = reward?.success ? ` (+${Math.round(reward.transaction.amount)} ₽)` : '';
+
   registerInteractiveObject(parcel.model, {
     id: parcel.id,
     type: 'parcel',
@@ -973,7 +984,7 @@ function handleShelvingInteract(context) {
   });
 
   showToast(
-    `Посылка ${parcel.orderNumber || ''} размещена на стеллаже и отправлена!`,
+    `Посылка ${parcel.orderNumber || ''} размещена на стеллаже и отправлена!${rewardTag}`,
     'success',
   );
   syncInteractionHints();

@@ -14,8 +14,10 @@ import {
   createOrder,
   generateOrder,
   getAllOrders,
+  getOrderById,
   updateOrderStatus,
 } from './orders.js';
+import {rewardCustomerService} from './economy.js';
 import {
   clearSelectedInteraction,
   getInteractionState,
@@ -53,12 +55,16 @@ const REQUEST_LABELS = Object.freeze({
 });
 
 const DEFAULT_CONFIG = Object.freeze({
-  minSpawnInterval: 7, // минимальный интервал между клиентами (сек)
-  maxSpawnInterval: 13, // максимальный интервал (сек)
-  initialSpawnDelay: 2.2, // задержка первого посетителя после старта (сек)
-  maxCustomersInside: 4, // максимум клиентов одновременно внутри (до 5)
+  minSpawnInterval: 2.2, // минимальная пауза после завершения предыдущего поручения (сек)
+  maxSpawnInterval: 4.0, // максимальная пауза (сек)
+  initialSpawnDelay: 1.8, // задержка первого посетителя после старта (сек)
+  maxCustomersInside: 1, // один активный клиент до выполнения его поручения
+  requirePreviousTaskCompletion: true, // ждать ухода клиента и доставки посылки на стеллаж
   walkSpeed: 1.32, // базовая скорость шага (м/с)
 });
+
+const DOOR_PLANE_Z = -4.03;
+const DOOR_SWING_ANGLE_RAD = 1.48;
 
 // Фактическая геометрия входа (js/core/scene.js) и стойки (js/world/furniture.js)
 const DOOR_CENTER_X = 2.0;
@@ -139,6 +145,9 @@ const customersState = {
   customers: [],
   nextIdNum: 1,
   spawnTimer: DEFAULT_CONFIG.initialSpawnDelay,
+  pendingSendOrderId: null,
+  doorPivot: null,
+  doorOpenDirection: 0,
   activeDialogCustomerId: null,
   wasPackingOpen: false,
   toastTimers: [],
@@ -996,6 +1005,7 @@ function createCustomerEntity(slotIndex) {
     walkSpeed: customersState.config.walkSpeed * randomRange(0.92, 1.08),
     notifiedAtCounter: false,
     nodTimer: 0,
+    doorPushAmount: 0,
     anim: {
       walkPhase: Math.random() * Math.PI * 2,
       idlePhase: Math.random() * Math.PI * 2,
@@ -1032,7 +1042,28 @@ function getActiveInsideCustomers() {
   );
 }
 
+function hasUnfinishedSendOrder() {
+  if (!customersState.pendingSendOrderId) {
+    return false;
+  }
+  const order = getOrderById(customersState.pendingSendOrderId);
+  if (
+    !order ||
+    order.status === ORDER_STATUSES.SHIPPED ||
+    order.status === ORDER_STATUSES.CANCELLED
+  ) {
+    customersState.pendingSendOrderId = null;
+    return false;
+  }
+  return true;
+}
+
 function getNextFreeQueueSlotIndex() {
+  if (customersState.config.requirePreviousTaskCompletion) {
+    if (customersState.customers.length > 0 || hasUnfinishedSendOrder()) {
+      return -1;
+    }
+  }
   const active = getActiveInsideCustomers();
   if (active.length >= customersState.config.maxCustomersInside) {
     return -1;
@@ -1175,8 +1206,9 @@ function handleCustomerDecision(customer, accepted) {
         created = generateOrder({status: ORDER_STATUSES.WAITING_FOR_PACKING});
       }
       const orderNum = created?.orderNumber || customer.orderData?.orderNumber || '';
+      customersState.pendingSendOrderId = created?.id || null;
       showNotification(
-        `Посылка ${orderNum} принята! Подойдите к упаковочному столу.`,
+        `Посылка ${orderNum} принята! Упакуйте её, наклейте этикетку и поставьте на стеллаж.`,
         'success',
       );
     } else if (
@@ -1186,13 +1218,25 @@ function handleCustomerDecision(customer, accepted) {
       if (customer.orderData?.linkedOrderId) {
         updateOrderStatus(customer.orderData.linkedOrderId, ORDER_STATUSES.SHIPPED);
       }
+      const reward = rewardCustomerService({
+        requestType: customer.requestType,
+        orderData: customer.orderData,
+        customerName: customer.name,
+      });
+      const bonusText = reward?.success ? ` (+${Math.round(reward.transaction.amount)} ₽)` : '';
       showNotification(
-        `Запрос клиента ${customer.name} (${customer.orderData?.orderNumber || ''}) выполнен.`,
+        `Запрос клиента ${customer.name} (${customer.orderData?.orderNumber || ''}) выполнен${bonusText}.`,
         'success',
       );
     } else {
+      const reward = rewardCustomerService({
+        requestType: customer.requestType,
+        orderData: customer.orderData,
+        customerName: customer.name,
+      });
+      const bonusText = reward?.success ? ` (+${Math.round(reward.transaction.amount)} ₽)` : '';
       showNotification(
-        `Клиенту ${customer.name} предоставлена информация по доставке.`,
+        `Клиенту ${customer.name} предоставлена информация по доставке${bonusText}.`,
         'success',
       );
     }
@@ -1484,6 +1528,24 @@ function updateCustomerMotion(customer, dt) {
   dirX /= normLen;
   dirZ /= normLen;
 
+  // Перед дверью клиент притормаживает и протягивает руку, пока створка открывается
+  const distToDoorZ = Math.abs(pos.z - DOOR_PLANE_Z);
+  const nearDoorX = Math.abs(pos.x - DOOR_CENTER_X) < 1.1;
+  const movingThroughDoor =
+    nearDoorX &&
+    ((customer.status !== CUSTOMER_STATUSES.LEAVING && pos.z < -3.8 && dirZ > 0.2) ||
+      (customer.status === CUSTOMER_STATUSES.LEAVING && pos.z > -4.3 && dirZ < -0.2));
+
+  if (nearDoorX && distToDoorZ < 1.0) {
+    customer.doorPushAmount = Math.min(1, customer.doorPushAmount + dt * 5);
+    const doorAngle = customersState.doorPivot ? Math.abs(customersState.doorPivot.rotation.y) : DOOR_SWING_ANGLE_RAD;
+    if (movingThroughDoor && distToDoorZ < 0.72 && doorAngle < 0.78) {
+      speedScale = Math.min(speedScale, 0.12);
+    }
+  } else {
+    customer.doorPushAmount = Math.max(0, customer.doorPushAmount - dt * 4);
+  }
+
   const stepDist = Math.min(distToWp, customer.walkSpeed * speedScale * dt);
   pos.x += dirX * stepDist;
   pos.z += dirZ * stepDist;
@@ -1511,10 +1573,18 @@ function updateCustomerAnimation(customer, dt) {
 
     parts.leftLegPivot.rotation.x = legSwing;
     parts.rightLegPivot.rotation.x = -legSwing;
-    parts.leftArmPivot.rotation.x = -armSwing;
+    parts.leftArmPivot.rotation.x = lerpAngle(
+      parts.leftArmPivot.rotation.x,
+      customer.doorPushAmount > 0.1 ? -0.92 * customer.doorPushAmount : -armSwing,
+      clamp(dt * 12, 0, 1),
+    );
 
     const holdsProp = Boolean(parts.heldPropGroup && parts.heldPropGroup.visible);
-    parts.rightArmPivot.rotation.x = holdsProp ? -0.35 + armSwing * 0.16 : armSwing;
+    parts.rightArmPivot.rotation.x = holdsProp
+      ? -0.35 + armSwing * 0.16
+      : customer.doorPushAmount > 0.1 && Math.abs(customer.model.position.z - DOOR_PLANE_Z) < 0.85
+        ? -0.65 * customer.doorPushAmount
+        : armSwing;
 
     parts.hipsGroup.position.y = 0.86 + bob;
     parts.torsoPivot.rotation.x = 0.045 * speedRatio;
@@ -1564,6 +1634,59 @@ function updateCustomerAnimation(customer, dt) {
   parts.headPivot.rotation.x += (anim.targetHeadPitch - parts.headPivot.rotation.x) * clamp(dt * 5, 0, 1);
 }
 
+function resolveDoorPivot() {
+  if (customersState.doorPivot && customersState.doorPivot.parent) {
+    return customersState.doorPivot;
+  }
+  if (customersState.scene) {
+    customersState.doorPivot = customersState.scene.getObjectByName('EntranceDoorLeafPivot') || null;
+  }
+  return customersState.doorPivot;
+}
+
+function updateEntranceDoor(dt) {
+  const doorPivot = resolveDoorPivot();
+  if (!doorPivot) {
+    return;
+  }
+
+  let targetDir = 0;
+
+  for (const customer of customersState.customers) {
+    if (customer.status === CUSTOMER_STATUSES.LEFT) {
+      continue;
+    }
+    const cx = customer.model.position.x;
+    const cz = customer.model.position.z;
+    if (Math.abs(cx - DOOR_CENTER_X) <= 1.25 && cz >= -5.35 && cz <= -2.95) {
+      targetDir = customer.status === CUSTOMER_STATUSES.LEAVING ? -1 : 1;
+      break;
+    }
+  }
+
+  // Также приоткрываем дверь, если к ней подходит сам игрок
+  if (targetDir === 0 && customersState.camera && !customersState.wasPackingOpen) {
+    const px = customersState.camera.position.x;
+    const pz = customersState.camera.position.z;
+    if (Math.abs(px - DOOR_CENTER_X) <= 1.15 && pz >= -5.1 && pz <= -3.05) {
+      targetDir = pz > DOOR_PLANE_Z ? -1 : 1;
+    }
+  }
+
+  if (targetDir !== 0 && Math.abs(doorPivot.rotation.y) < 0.08) {
+    customersState.doorOpenDirection = targetDir;
+  } else if (targetDir === 0 && Math.abs(doorPivot.rotation.y) < 0.04) {
+    customersState.doorOpenDirection = 0;
+  } else if (targetDir !== 0) {
+    customersState.doorOpenDirection = targetDir;
+  }
+
+  const targetAngle =
+    targetDir !== 0 ? customersState.doorOpenDirection * DOOR_SWING_ANGLE_RAD : 0;
+  const speedLambda = targetDir !== 0 ? 7.5 : 4.2;
+  doorPivot.rotation.y = THREE.MathUtils.damp(doorPivot.rotation.y, targetAngle, speedLambda, dt);
+}
+
 export function configureCustomers(options = {}) {
   if (Number.isFinite(options.minSpawnInterval) && options.minSpawnInterval >= 1) {
     customersState.config.minSpawnInterval = options.minSpawnInterval;
@@ -1577,6 +1700,9 @@ export function configureCustomers(options = {}) {
       1,
       QUEUE_SLOTS.length,
     );
+  }
+  if (typeof options.requirePreviousTaskCompletion === 'boolean') {
+    customersState.config.requirePreviousTaskCompletion = options.requirePreviousTaskCompletion;
   }
   if (Number.isFinite(options.walkSpeed) && options.walkSpeed > 0.3) {
     customersState.config.walkSpeed = options.walkSpeed;
@@ -1592,6 +1718,7 @@ export function getCustomersState() {
     initialized: customersState.initialized,
     config: {...customersState.config},
     dialogOpen: isCustomerDialogOpen(),
+    pendingSendOrderId: customersState.pendingSendOrderId,
     activeCount: customersState.customers.length,
     insideCount: getActiveInsideCustomers().length,
     customers: customersState.customers.map((c) => ({
@@ -1615,7 +1742,7 @@ export function updateCustomers(deltaTime, packingActive = false) {
   customersState.wasPackingOpen = Boolean(packingActive);
   const dt = Number.isFinite(deltaTime) && deltaTime > 0 ? Math.min(deltaTime, 0.05) : 0.016;
 
-  // 1. Таймер появления нового посетителя снаружи (с соблюдением лимита очереди)
+  // 1. Таймер появления нового посетителя снаружи (только после завершения прошлого поручения и ухода клиента)
   const freeSlot = getNextFreeQueueSlotIndex();
   if (freeSlot !== -1) {
     customersState.spawnTimer -= dt;
@@ -1624,11 +1751,11 @@ export function updateCustomers(deltaTime, packingActive = false) {
       customersState.customers.push(npc);
       customersState.spawnTimer = randomRange(
         customersState.config.minSpawnInterval,
-        Math.max(customersState.config.minSpawnInterval + 2, customersState.config.maxSpawnInterval),
+        Math.max(customersState.config.minSpawnInterval + 1, customersState.config.maxSpawnInterval),
       );
     }
   } else {
-    customersState.spawnTimer = Math.max(customersState.spawnTimer, 1.5);
+    customersState.spawnTimer = Math.max(customersState.spawnTimer, 1.4);
   }
 
   // 2. Обновление движения, времени ожидания, анимаций и удаления вышедших NPC
@@ -1653,6 +1780,7 @@ export function updateCustomers(deltaTime, packingActive = false) {
   }
   customersState.customers = remaining;
 
+  updateEntranceDoor(dt);
   updateCustomerActionButton();
 }
 
@@ -1673,6 +1801,13 @@ export function disposeCustomers() {
     disposeCustomerModel(customer);
   }
   customersState.customers = [];
+
+  if (customersState.doorPivot) {
+    customersState.doorPivot.rotation.y = 0;
+  }
+  customersState.doorPivot = null;
+  customersState.doorOpenDirection = 0;
+  customersState.pendingSendOrderId = null;
 
   if (customersState.rootGroup && customersState.rootGroup.parent) {
     customersState.rootGroup.parent.remove(customersState.rootGroup);

@@ -47,6 +47,7 @@ import {
   setSealingReadyForClosing,
   updateSealing,
 } from './sealing.js';
+import {chargePackingMaterials} from './economy.js';
 
 export const PACKING_STATUSES = Object.freeze({
   IDLE: 'idle',
@@ -1609,6 +1610,21 @@ export function completePacking() {
     return null;
   }
 
+  const sealingSnapshot = getSealingState();
+  const materialCharge = chargePackingMaterials({
+    order: session.order,
+    parcel: session.parcel,
+    fillerUsed: Boolean(protection.hasFoam),
+    tapeStripsCount: sealingSnapshot?.appliedStripsCount || 0,
+  });
+  if (!materialCharge.success) {
+    setPackingFeedback(
+      materialCharge.reason || 'Недостаточно средств на упаковочные материалы.',
+      'error',
+    );
+    return null;
+  }
+
   updateOrderStatus(session.orderId, ORDER_STATUSES.READY_TO_SHIP);
 
   const completedParcel = session.parcel;
@@ -1624,7 +1640,7 @@ export function completePacking() {
     parcelId: session.parcelId,
     parcel: completedParcel,
     parcelState: completedParcel?.state || null,
-    sealing: getSealingState(),
+    sealing: sealingSnapshot,
     packedItemIds: [...session.packedProductIds],
     fillers: session.fillers
       .filter((f) => f && f.placed)
