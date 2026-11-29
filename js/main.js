@@ -39,6 +39,7 @@ import {
   interactWithSelectedObject,
   registerInteractiveObjects,
   registerInteractionHandler,
+  getSelectedInteraction,
   setInteractionEnabled,
 } from './systems/interaction.js';
 import {initOrders} from './systems/orders.js';
@@ -56,6 +57,12 @@ import {
   canStartNewPacking,
   disposeShipping,
 } from './systems/shipping.js';
+import {
+  initCustomers,
+  updateCustomers,
+  isCustomerDialogOpen,
+  disposeCustomers,
+} from './systems/customers.js';
 
 const SCREEN_IDS = {
   loading: 'loading-screen',
@@ -149,6 +156,7 @@ const appState = {
       tasks: null,
       selectedObject: null,
       interactionHint: null,
+      crosshair: null,
       pauseMenu: null,
       pauseResumeBtn: null,
       pauseSettingsBtn: null,
@@ -169,6 +177,7 @@ const appState = {
   ordersController: null,
   packingController: null,
   shippingController: null,
+  customersController: null,
   furnitureGroup: null,
   playerLoopRafId: 0,
   playerLoopLastTime: 0,
@@ -261,6 +270,15 @@ function collectDomElements() {
   elements.hud.tasks = getElementSafe('hud-tasks');
   elements.hud.selectedObject = getElementSafe('hud-selected-object');
   elements.hud.interactionHint = getElementSafe('hud-interaction-hint');
+  elements.hud.crosshair = document.getElementById('hud-crosshair');
+  if (!elements.hud.crosshair && elements.gameUi) {
+    const dot = document.createElement('div');
+    dot.id = 'hud-crosshair';
+    dot.className = 'is-hidden';
+    dot.setAttribute('aria-hidden', 'true');
+    elements.gameUi.appendChild(dot);
+    elements.hud.crosshair = dot;
+  }
   elements.hud.pauseMenu = getElementSafe('pause-menu');
   elements.hud.pauseResumeBtn = getElementSafe('pause-resume-btn');
   elements.hud.pauseSettingsBtn = getElementSafe('pause-settings-btn');
@@ -284,6 +302,22 @@ function setElementVisible(element, visible) {
 
   element.classList.toggle('is-hidden', !visible);
   element.setAttribute('aria-hidden', String(!visible));
+}
+
+function updateCrosshairDisplay() {
+  const crosshair = appState.elements.hud.crosshair;
+  if (!crosshair) {
+    return;
+  }
+
+  const visible =
+    appState.currentScreen === 'game' &&
+    !appState.paused &&
+    !isPackingActive() &&
+    !isCustomerDialogOpen();
+
+  setElementVisible(crosshair, visible);
+  crosshair.classList.toggle('is-targeting', visible && Boolean(getSelectedInteraction()));
 }
 
 /**
@@ -329,12 +363,14 @@ export function showMainMenu() {
   if (isPackingActive()) {
     disposePacking();
   }
+  disposeCustomers();
   disposeShipping();
   stopPlayerLoop();
   stopSceneLoop();
   hideAllScreens();
   appState.paused = false;
   setElementVisible(elements.hud.pauseMenu, false);
+  updateCrosshairDisplay();
 
   setElementVisible(elements.loadingScreen, true);
   setElementVisible(elements.loadingIndicator, false);
@@ -359,6 +395,7 @@ export function openSettings(returnTo = 'menu') {
   hideAllScreens();
   setElementVisible(appState.elements.settingsScreen, true);
   appState.currentScreen = 'settings';
+  updateCrosshairDisplay();
 }
 
 /**
@@ -369,15 +406,19 @@ export function closeSettingsToMenu() {
     const {elements} = appState;
     hideAllScreens();
     const packingActive = isPackingActive();
+    const dialogOpen = isCustomerDialogOpen();
+    const freePlay = !appState.paused && !packingActive && !dialogOpen;
     setElementVisible(elements.gameWorld, true);
     setElementVisible(elements.gameUi, true);
-    setElementVisible(elements.touchControls, !appState.paused && !packingActive);
+    setElementVisible(elements.touchControls, freePlay);
+    setElementVisible(elements.dialogsContainer, dialogOpen);
     setElementVisible(elements.notificationsContainer, true);
     setElementVisible(elements.hud.pauseMenu, appState.paused);
     appState.currentScreen = 'game';
-    setCameraEnabled(!appState.paused && !packingActive);
-    setPlayerEnabled(!appState.paused && !packingActive);
-    setInteractionEnabled(!appState.paused && !packingActive);
+    setCameraEnabled(freePlay);
+    setPlayerEnabled(freePlay);
+    setInteractionEnabled(freePlay);
+    updateCrosshairDisplay();
     startPlayerLoop();
     startSceneLoop();
     return;
@@ -408,6 +449,7 @@ export function openPauseMenu() {
 
   setElementVisible(appState.elements.touchControls, false);
   setElementVisible(hud.pauseMenu, true);
+  updateCrosshairDisplay();
 }
 
 /**
@@ -417,11 +459,12 @@ export function closePauseMenu() {
   appState.paused = false;
   setElementVisible(appState.elements.hud.pauseMenu, false);
   if (appState.currentScreen === 'game') {
-    const packingActive = isPackingActive();
-    setElementVisible(appState.elements.touchControls, !packingActive);
-    setCameraEnabled(!packingActive);
-    setPlayerEnabled(!packingActive);
-    setInteractionEnabled(!packingActive);
+    const freePlay = !isPackingActive() && !isCustomerDialogOpen();
+    setElementVisible(appState.elements.touchControls, freePlay);
+    setCameraEnabled(freePlay);
+    setPlayerEnabled(freePlay);
+    setInteractionEnabled(freePlay);
+    updateCrosshairDisplay();
   }
 }
 
@@ -451,13 +494,17 @@ function startPlayerLoop() {
     appState.playerLoopLastTime = now;
 
     if (!appState.paused) {
+      const packingActive = isPackingActive();
+      const dialogOpen = isCustomerDialogOpen();
       updatePacking(deltaTime);
       updateShipping(deltaTime);
-      if (!isPackingActive()) {
+      updateCustomers(deltaTime, packingActive);
+      if (!packingActive && !dialogOpen) {
         updateCamera(deltaTime);
         updatePlayer(deltaTime);
         updateInteraction();
       }
+      updateCrosshairDisplay();
     }
 
     appState.playerLoopRafId = requestAnimationFrame(tick);
@@ -488,8 +535,8 @@ export function prepareGameScreen(options = {}) {
   if (elements.hud.balance && !elements.hud.balance.textContent) {
     elements.hud.balance.textContent = '0 ₽';
   }
-  if (elements.hud.tasks && !elements.hud.tasks.textContent) {
-    elements.hud.tasks.textContent = 'Нажмите на нужный предмет для взаимодействия';
+  if (elements.hud.tasks) {
+    elements.hud.tasks.textContent = '';
   }
 
   appState.currentScreen = 'game';
@@ -512,7 +559,11 @@ export function prepareGameScreen(options = {}) {
     renderDistance: appState.settings.renderDistance,
     enabled: true,
     forceRecreate: !options.continueSave,
-    canRotate: () => appState.currentScreen === 'game' && !appState.paused && !isPackingActive(),
+    canRotate: () =>
+      appState.currentScreen === 'game' &&
+      !appState.paused &&
+      !isPackingActive() &&
+      !isCustomerDialogOpen(),
   });
 
   const sceneState = getSceneState();
@@ -575,11 +626,34 @@ export function prepareGameScreen(options = {}) {
   });
 
   registerInteractionHandler('packing_table', () => {
-    if (!appState.paused && appState.currentScreen === 'game') {
+    if (!appState.paused && appState.currentScreen === 'game' && !isCustomerDialogOpen()) {
       startPackingSession();
     }
   });
 
+  appState.customersController = initCustomers({
+    scene: appState.sceneController.scene,
+    camera: appState.cameraController.camera,
+    dialogsEl: elements.dialogsContainer,
+    notificationsEl: elements.notificationsContainer,
+    touchControlsEl: elements.touchControls,
+    actionButtonsEl: elements.controls.actionButtons,
+    onDialogStateChange: (dialogOpen) => {
+      const freePlay =
+        appState.currentScreen === 'game' &&
+        !appState.paused &&
+        !isPackingActive() &&
+        !dialogOpen;
+      setCameraEnabled(freePlay);
+      setPlayerEnabled(freePlay);
+      setInteractionEnabled(freePlay);
+      setElementVisible(elements.touchControls, freePlay);
+      updateCrosshairDisplay();
+    },
+    forceRecreate: !options.continueSave,
+  });
+
+  updateCrosshairDisplay();
   startPlayerLoop();
   startSceneLoop();
 
