@@ -623,3 +623,172 @@
   }
 }
 
+/* --------------------------------------------------------------------------
+   9. Центральная точка наводки от первого лица (#hud-crosshair)
+   -------------------------------------------------------------------------- */
+#hud-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background-color: rgba(248, 250, 252, 0.94);
+  border: 1.5px solid rgba(15, 23, 42, 0.88);
+  box-shadow: 0 0 4px rgba(15, 23, 42, 0.65);
+  pointer-events: none;
+  transition:
+    transform var(--transition-fast) ease-out,
+    background-color var(--transition-fast) ease-out,
+    border-color var(--transition-fast) ease-out,
+    box-shadow var(--transition-fast) ease-out;
+}
+
+#hud-crosshair.is-targeting {
+  transform: translate(-50%, -50%) scale(1.42);
+  background-color: #fbbf24;
+  border-color: #0f172a;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.72);
+}
+
+/* --------------------------------------------------------------------------
+   10. Кнопка и диалог обслуживания клиента (#dialogs-container)
+   -------------------------------------------------------------------------- */
+#touch-action-buttons > button[data-customer-action="true"] {
+  min-width: clamp(136px, 34vw, 186px);
+  min-height: clamp(46px, 11.5vmin, 56px);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  border: 1.5px solid rgba(224, 242, 254, 0.85);
+  color: #0f172a;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+#dialogs-container:not(.is-hidden) {
+  background-color: rgba(15, 23, 42, 0.56);
+  pointer-events: auto;
+}
+
+.customer-dialog {
+  width: min(100%, 420px);
+  max-height: min(86dvh, 520px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  background-color: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 14px 36px rgba(2, 6, 23, 0.65);
+  color: var(--color-text);
+  pointer-events: auto;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.customer-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-bottom: var(--space-xs);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.customer-dialog-name {
+  font-size: clamp(1.02rem, 3.8vw, 1.2rem);
+  font-weight: 800;
+  color: var(--color-text);
+}
+
+.customer-dialog-badge {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background-color: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-size: clamp(0.72rem, 2.7vw, 0.82rem);
+  font-weight: 700;
+  color: #bae6fd;
+}
+
+.customer-dialog-speech {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  background-color: rgba(30, 41, 59, 0.85);
+  border-left: 3px solid var(--color-accent);
+  font-size: clamp(0.88rem, 3.3vw, 0.98rem);
+  line-height: 1.45;
+  color: rgba(248, 250, 252, 0.96);
+}
+
+.customer-dialog-details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  background-color: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: clamp(0.78rem, 2.9vw, 0.88rem);
+  color: var(--color-text-muted);
+}
+
+.customer-dialog-details strong {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.customer-dialog-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+}
+
+.customer-dialog-btn {
+  min-height: clamp(46px, 6.8vh, 54px);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-md);
+  font-size: clamp(0.9rem, 3.4vw, 1rem);
+  font-weight: 800;
+  text-align: center;
+  touch-action: manipulation;
+  transition:
+    transform var(--transition-fast) ease-out,
+    filter var(--transition-fast) ease-out;
+}
+
+.customer-dialog-btn--accept {
+  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
+  border: 1px solid rgba(187, 247, 208, 0.7);
+  color: #052e16;
+}
+
+.customer-dialog-btn--decline {
+  background-color: rgba(127, 29, 29, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  color: #fee2e2;
+}
+
+.customer-dialog-btn:active {
+  transform: scale(0.96);
+  filter: brightness(0.92);
+}
+
+@media (orientation: landscape) and (max-height: 440px) {
+  .customer-dialog {
+    width: min(100%, 460px);
+    padding: var(--space-sm) var(--space-md);
+    gap: 6px;
+  }
+
+  .customer-dialog-btn {
+    min-height: 40px;
+  }
+}
+
+
