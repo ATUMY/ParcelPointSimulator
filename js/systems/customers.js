@@ -152,6 +152,10 @@ const customersState = {
   nextIdNum: 1,
   spawnTimer: DEFAULT_CONFIG.initialSpawnDelay,
   pendingSendOrderId: null,
+  pendingSendBaselineShippedCount: 0,
+  lastCustomerWasSend: false,
+  lastPickupWasMissing: false,
+  shelfPickupsCompleted: 0,
   doorPivot: null,
   doorOpenDirection: 0,
   activeDialogCustomerId: null,
@@ -909,8 +913,12 @@ function buildCustomerRequestPayload(requestType) {
     requestType === CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL
   ) {
     const shelfParcels = getShippedParcelsInfo();
-    const shouldMatchShelf = shelfParcels.length > 0 && Math.random() < 0.72;
+    const forceShelfMatch =
+      customersState.shelfPickupsCompleted === 0 || customersState.lastPickupWasMissing;
+    const shouldMatchShelf =
+      shelfParcels.length > 0 && (forceShelfMatch || Math.random() < 0.88);
     const matchedParcel = shouldMatchShelf ? pickRandom(shelfParcels) : null;
+    customersState.lastPickupWasMissing = !matchedParcel;
     const linkedOrder = matchedParcel?.orderId
       ? getOrderById(matchedParcel.orderId)
       : null;
@@ -979,18 +987,58 @@ function buildCustomerRequestPayload(requestType) {
   };
 }
 
-function createCustomerEntity(slotIndex) {
-  const appearance = generateAppearance();
-  const name = generateCustomerName(appearance.genderStyle);
+function chooseCustomerRequestType() {
+  const shelfParcels = getShippedParcelsInfo();
+  if (shelfParcels.length > 0) {
+    if (customersState.shelfPickupsCompleted === 0) {
+      return Math.random() < 0.5
+        ? CUSTOMER_REQUEST_TYPES.PICKUP_ORDER
+        : CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL;
+    }
 
-  const requestWeights = [
+    const pool = customersState.lastCustomerWasSend
+      ? [
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.DELIVERY_INFO,
+        ]
+      : [
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
+          CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
+          CUSTOMER_REQUEST_TYPES.SEND_PARCEL,
+          CUSTOMER_REQUEST_TYPES.DELIVERY_INFO,
+        ];
+    return pickRandom(pool);
+  }
+
+  const emptyShelfPool = [
+    CUSTOMER_REQUEST_TYPES.SEND_PARCEL,
     CUSTOMER_REQUEST_TYPES.SEND_PARCEL,
     CUSTOMER_REQUEST_TYPES.SEND_PARCEL,
     CUSTOMER_REQUEST_TYPES.RECEIVE_PARCEL,
     CUSTOMER_REQUEST_TYPES.PICKUP_ORDER,
     CUSTOMER_REQUEST_TYPES.DELIVERY_INFO,
   ];
-  const requestType = pickRandom(requestWeights);
+  return pickRandom(emptyShelfPool);
+}
+
+function createCustomerEntity(slotIndex) {
+  const appearance = generateAppearance();
+  const name = generateCustomerName(appearance.genderStyle);
+
+  const requestType = chooseCustomerRequestType();
+  customersState.lastCustomerWasSend =
+    requestType === CUSTOMER_REQUEST_TYPES.SEND_PARCEL;
   const payload = buildCustomerRequestPayload(requestType);
   const built = createCustomerModel(appearance, requestType);
 
@@ -1079,6 +1127,10 @@ function getActiveInsideCustomers() {
 
 function hasUnfinishedSendOrder() {
   if (!customersState.pendingSendOrderId) {
+    return false;
+  }
+  if (getShippedParcelsInfo().length > customersState.pendingSendBaselineShippedCount) {
+    customersState.pendingSendOrderId = null;
     return false;
   }
   const order = getOrderById(customersState.pendingSendOrderId);
@@ -1288,6 +1340,7 @@ function handlePickupHandoverDecision(customer) {
     return;
   }
 
+  customersState.shelfPickupsCompleted += 1;
   setActivePickupTarget(null);
   handleCustomerDecision(customer, true);
 }
@@ -1317,6 +1370,7 @@ function handleCustomerDecision(customer, accepted) {
       }
       const orderNum = created?.orderNumber || customer.orderData?.orderNumber || '';
       customersState.pendingSendOrderId = created?.id || null;
+      customersState.pendingSendBaselineShippedCount = getShippedParcelsInfo().length;
       showNotification(
         `Посылка ${orderNum} принята! Упакуйте её, наклейте этикетку и поставьте на стеллаж.`,
         'success',
@@ -1982,6 +2036,10 @@ export function disposeCustomers() {
   customersState.doorPivot = null;
   customersState.doorOpenDirection = 0;
   customersState.pendingSendOrderId = null;
+  customersState.pendingSendBaselineShippedCount = 0;
+  customersState.lastCustomerWasSend = false;
+  customersState.lastPickupWasMissing = false;
+  customersState.shelfPickupsCompleted = 0;
   setActivePickupTarget(null);
 
   if (customersState.rootGroup && customersState.rootGroup.parent) {
