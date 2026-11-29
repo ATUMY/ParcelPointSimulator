@@ -207,13 +207,13 @@ function updateHudTaskText() {
     return;
   }
 
-  el.textContent = 'Подойдите к упаковочному столу и упакуйте следующий заказ';
+  el.textContent = '';
 }
 
 function getBoxTopLocalY(parcel) {
   const wall = parcel?.wallThickness || 0.007;
   const flapThickness = Math.max(0.004, wall * 0.85);
-  return (parcel?.height || 0.28) + flapThickness * 2 + 0.0028;
+  return (parcel?.height || 0.28) + flapThickness;
 }
 
 function createShippingZoneTexture() {
@@ -473,7 +473,7 @@ function createDeskDropZone() {
     id: 'ShippingDeskZone',
     type: 'shipping_zone',
     label: 'Рабочая зона маркировки',
-    hint: 'Принесите сюда упакованную посылку',
+    hint: '',
     maxDistance: 2.6,
     enabled: true,
   });
@@ -482,51 +482,41 @@ function createDeskDropZone() {
 function syncInteractionHints() {
   const {heldParcel, deskParcel, printerLabel, heldLabel, isPrinting} = shippingState;
 
-  // 1. Зона выкладки на стойке рядом с принтером
+  // 1. Зона выкладки на стойке рядом с принтером (подсказка только при переноске коробки)
   if (shippingState.deskZoneObj) {
     if (deskParcel) {
       setRaycastIgnored(shippingState.deskZoneObj, true);
-      updateInteractiveObject('ShippingDeskZone', {enabled: false});
+      updateInteractiveObject('ShippingDeskZone', {enabled: false, hint: ''});
     } else {
       setRaycastIgnored(shippingState.deskZoneObj, false);
       updateInteractiveObject('ShippingDeskZone', {
         enabled: true,
         label: 'Рабочая зона маркировки',
-        hint: heldParcel
-          ? 'Поставить посылку'
-          : 'Принесите сюда упакованную посылку',
+        hint: heldParcel ? 'Поставить посылку' : '',
       });
     }
   }
 
-  // 2. Принтер наклеек
+  // 2. Принтер наклеек (подсказка только когда можно напечатать этикетку)
   if (shippingState.printerObj) {
-    let printerHint = 'Сначала поставьте посылку в зону рядом с принтером';
-    if (isPrinting) {
-      printerHint = 'Печатается этикетка...';
-    } else if (printerLabel) {
-      printerHint = 'Заберите готовую этикетку из лотка принтера';
-    } else if (heldLabel) {
-      printerHint = 'Наклейте этикетку на посылку на столе';
-    } else if (deskParcel) {
-      printerHint = deskParcel.labelApplied
-        ? 'Этикетка уже наклеена — заберите посылку на стеллаж'
-        : 'Распечатать этикетку';
-    }
-    updateInteractiveObject('LabelPrinter', {hint: printerHint});
+    const canPrint =
+      Boolean(deskParcel) &&
+      !deskParcel.labelApplied &&
+      !printerLabel &&
+      !heldLabel &&
+      !isPrinting;
+    updateInteractiveObject('LabelPrinter', {
+      hint: canPrint ? 'Распечатать этикетку' : '',
+    });
   }
 
   // 3. Посылка, стоящая на рабочем столе у принтера
   if (deskParcel?.model) {
-    let parcelHint = 'Сначала распечатайте этикетку на принтере';
+    let parcelHint = '';
     if (heldLabel) {
       parcelHint = 'Наклеить этикетку';
     } else if (deskParcel.labelApplied) {
       parcelHint = 'Взять посылку';
-    } else if (isPrinting) {
-      parcelHint = 'Дождитесь печати этикетки';
-    } else if (printerLabel) {
-      parcelHint = 'Заберите этикетку из принтера и наклейте сюда';
     }
     updateInteractiveObject(deskParcel.id, {
       label: `Посылка ${deskParcel.orderNumber || ''}`.trim(),
@@ -534,20 +524,13 @@ function syncInteractionHints() {
     });
   }
 
-  // 4. Стеллажи хранения
+  // 4. Стеллажи хранения (подсказка только когда в руках посылка с этикеткой)
   for (const shelf of shippingState.shelvingUnits) {
     const shelfId = shelf.userData?.furnitureId;
     if (!shelfId) {
       continue;
     }
-    let shelfHint = 'Стеллаж для готовых к отправке посылок';
-    if (heldParcel) {
-      shelfHint = heldParcel.labelApplied
-        ? 'Поставить посылку на стеллаж'
-        : 'Сначала наклейте этикетку у принтера на стойке';
-    } else if (heldLabel) {
-      shelfHint = 'Сначала наклейте этикетку на посылку';
-    }
+    const shelfHint = heldParcel?.labelApplied ? 'Поставить посылку на стеллаж' : '';
     updateInteractiveObject(shelfId, {hint: shelfHint});
   }
 
@@ -640,19 +623,11 @@ function handleShippingZoneInteract() {
     id: parcel.id,
     type: 'parcel',
     label: `Посылка ${parcel.orderNumber || ''}`.trim(),
-    hint: parcel.labelApplied
-      ? 'Взять посылку'
-      : 'Сначала распечатайте этикетку на принтере',
+    hint: parcel.labelApplied ? 'Взять посылку' : '',
     maxDistance: 2.6,
     enabled: true,
   });
 
-  showToast(
-    parcel.labelApplied
-      ? 'Посылка поставлена на стол. Вы можете забрать её и отнести на стеллаж.'
-      : 'Посылка на столе! Нажмите на принтер наклеек, чтобы распечатать этикетку.',
-    'info',
-  );
   syncInteractionHints();
 }
 
@@ -992,7 +967,7 @@ function handleShelvingInteract(context) {
     id: parcel.id,
     type: 'parcel',
     label: `Отправлено: ${parcel.orderNumber || 'Посылка'}`.trim(),
-    hint: `Трек ${parcel.trackingNumber || ''} • На стеллаже`.trim(),
+    hint: '',
     maxDistance: 2.6,
     enabled: true,
   });

@@ -33,28 +33,30 @@ const TYPE_TO_CATEGORY = Object.freeze({
   package: 'parcel',
   shipping_zone: 'shipping_zone',
   shipping_label: 'shipping_label',
+  customer: 'customer',
 });
 
 /**
- * Подсказки взаимодействия по умолчанию для поддерживаемых типов объектов.
+ * Подсказки взаимодействия по умолчанию только для непосредственно активных объектов.
  */
 const DEFAULT_HINTS_BY_TYPE = Object.freeze({
-  service_counter: 'Нажмите на экран, чтобы работать за стойкой',
-  work_surface: 'Нажмите на экран, чтобы использовать стол',
-  packing_table: 'Нажмите на экран, чтобы использовать стол упаковки',
-  computer: 'Нажмите на экран, чтобы открыть компьютер',
-  monitor: 'Нажмите на экран, чтобы открыть компьютер',
-  keyboard: 'Нажмите на экран, чтобы использовать компьютер',
-  label_printer: 'Нажмите на экран, чтобы использовать принтер',
-  printer: 'Нажмите на экран, чтобы использовать принтер',
-  barcode_scanner: 'Нажмите на экран, чтобы использовать сканер',
-  scanner: 'Нажмите на экран, чтобы использовать сканер',
-  shelving: 'Нажмите на экран, чтобы осмотреть стеллаж',
-  storage_locker: 'Нажмите на экран, чтобы открыть шкафчик',
-  parcel: 'Нажмите на экран, чтобы взаимодействовать с посылкой',
-  shipping_zone: 'Поставить посылку',
+  service_counter: '',
+  work_surface: '',
+  packing_table: 'Начать упаковку',
+  computer: '',
+  monitor: '',
+  keyboard: '',
+  label_printer: '',
+  printer: '',
+  barcode_scanner: '',
+  scanner: '',
+  shelving: '',
+  storage_locker: '',
+  parcel: '',
+  shipping_zone: '',
   shipping_label: 'Забрать этикетку',
-  default: 'Нажмите на экран для взаимодействия',
+  customer: 'Обслужить клиента',
+  default: '',
 });
 
 /**
@@ -117,10 +119,11 @@ export function resolveObjectCategory(type) {
  * @returns {string}
  */
 function resolveHintText(type, customHint) {
-  if (typeof customHint === 'string' && customHint.trim().length > 0) {
+  if (typeof customHint === 'string') {
     return customHint.trim();
   }
-  return DEFAULT_HINTS_BY_TYPE[type] || DEFAULT_HINTS_BY_TYPE.default;
+  const fallback = DEFAULT_HINTS_BY_TYPE[type];
+  return typeof fallback === 'string' ? fallback : DEFAULT_HINTS_BY_TYPE.default;
 }
 
 /**

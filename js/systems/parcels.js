@@ -321,16 +321,17 @@ export function createParcelModel(parcelOrOptions = {}) {
 
   // 4. Четыре верхних клапана, закреплённых на шарнирах и отогнутых наружу
   const flapThickness = Math.max(0.004, wall * 0.85);
-  const majorFlapLen = roundThree(d * 0.47);
-  const minorFlapLen = roundThree(w * 0.42);
+  const hingeInsetZ = wall * 0.18;
+  const majorFlapLen = roundThree(d * 0.5 - hingeInsetZ);
+  const minorFlapLen = roundThree(w * 0.45);
 
-  // Передний (-Z) и задний (+Z) широкие клапаны
+  // Передний (-Z) и задний (+Z) широкие клапаны (в закрытом состоянии смыкаются вплотную по центру z = 0)
   const frontPivot = new THREE.Group();
   frontPivot.name = 'FlapFrontPivot';
-  frontPivot.position.set(0, h, -d / 2 + wall / 2);
+  frontPivot.position.set(0, h, -d / 2 + hingeInsetZ);
   addBox(
     frontPivot,
-    w - wall * 0.6,
+    w - 0.001,
     flapThickness,
     majorFlapLen,
     outerCardboardMat,
@@ -342,8 +343,8 @@ export function createParcelModel(parcelOrOptions = {}) {
   // Тёмный торец внешнего края клапана и линия сгиба у основания
   addBox(
     frontPivot,
-    w - wall * 0.6,
-    flapThickness * 0.8,
+    w - 0.001,
+    flapThickness * 0.85,
     0.003,
     edgeCardboardMat,
     0,
@@ -353,7 +354,7 @@ export function createParcelModel(parcelOrOptions = {}) {
   );
   addBox(
     frontPivot,
-    w - wall * 0.8,
+    w - 0.003,
     0.0015,
     0.004,
     creaseMat,
@@ -368,10 +369,10 @@ export function createParcelModel(parcelOrOptions = {}) {
 
   const backPivot = new THREE.Group();
   backPivot.name = 'FlapBackPivot';
-  backPivot.position.set(0, h, d / 2 - wall / 2);
+  backPivot.position.set(0, h, d / 2 - hingeInsetZ);
   addBox(
     backPivot,
-    w - wall * 0.6,
+    w - 0.001,
     flapThickness,
     majorFlapLen,
     outerCardboardMat,
@@ -382,8 +383,8 @@ export function createParcelModel(parcelOrOptions = {}) {
   );
   addBox(
     backPivot,
-    w - wall * 0.6,
-    flapThickness * 0.8,
+    w - 0.001,
+    flapThickness * 0.85,
     0.003,
     edgeCardboardMat,
     0,
@@ -393,7 +394,7 @@ export function createParcelModel(parcelOrOptions = {}) {
   );
   addBox(
     backPivot,
-    w - wall * 0.8,
+    w - 0.003,
     0.0015,
     0.004,
     creaseMat,
@@ -406,15 +407,15 @@ export function createParcelModel(parcelOrOptions = {}) {
   backPivot.rotation.x = THREE.MathUtils.degToRad(-122);
   group.add(backPivot);
 
-  // Левый (-X) и правый (+X) боковые клапаны
+  // Левый (-X) и правый (+X) боковые клапаны (при закрытии ложатся ровно под верхние клапаны без щелей)
   const leftPivot = new THREE.Group();
   leftPivot.name = 'FlapLeftPivot';
-  leftPivot.position.set(-w / 2 + wall / 2, h, 0);
+  leftPivot.position.set(-w / 2 + wall * 0.55, h, 0);
   addBox(
     leftPivot,
     minorFlapLen,
     flapThickness,
-    innerD - 0.004,
+    innerD - 0.002,
     outerCardboardMat,
     minorFlapLen / 2,
     flapThickness / 2,
@@ -425,7 +426,7 @@ export function createParcelModel(parcelOrOptions = {}) {
     leftPivot,
     0.003,
     flapThickness * 0.8,
-    innerD - 0.004,
+    innerD - 0.002,
     edgeCardboardMat,
     minorFlapLen,
     flapThickness / 2,
@@ -436,7 +437,7 @@ export function createParcelModel(parcelOrOptions = {}) {
     leftPivot,
     0.004,
     0.0015,
-    innerD - 0.008,
+    innerD - 0.006,
     creaseMat,
     0.004,
     flapThickness + 0.0005,
@@ -449,12 +450,12 @@ export function createParcelModel(parcelOrOptions = {}) {
 
   const rightPivot = new THREE.Group();
   rightPivot.name = 'FlapRightPivot';
-  rightPivot.position.set(w / 2 - wall / 2, h, 0);
+  rightPivot.position.set(w / 2 - wall * 0.55, h, 0);
   addBox(
     rightPivot,
     minorFlapLen,
     flapThickness,
-    innerD - 0.004,
+    innerD - 0.002,
     outerCardboardMat,
     -minorFlapLen / 2,
     flapThickness / 2,
@@ -465,7 +466,7 @@ export function createParcelModel(parcelOrOptions = {}) {
     rightPivot,
     0.003,
     flapThickness * 0.8,
-    innerD - 0.004,
+    innerD - 0.002,
     edgeCardboardMat,
     -minorFlapLen,
     flapThickness / 2,
@@ -476,7 +477,7 @@ export function createParcelModel(parcelOrOptions = {}) {
     rightPivot,
     0.004,
     0.0015,
-    innerD - 0.008,
+    innerD - 0.006,
     creaseMat,
     -0.004,
     flapThickness + 0.0005,

@@ -308,15 +308,13 @@ export function createTapeDispenserModel() {
 }
 
 function getFlapClosedTargetY(parcel) {
-  const wall = parcel?.wallThickness || 0.007;
-  const flapThickness = Math.max(0.004, wall * 0.85);
-  return (parcel?.height || 0.28) + flapThickness + 0.0014;
+  return parcel?.height || 0.28;
 }
 
 function getBoxTopLocalY(parcel) {
   const wall = parcel?.wallThickness || 0.007;
   const flapThickness = Math.max(0.004, wall * 0.85);
-  return (parcel?.height || 0.28) + flapThickness * 2 + 0.0028;
+  return (parcel?.height || 0.28) + flapThickness;
 }
 
 function getBoxTopWorldY(parcel) {
@@ -335,14 +333,17 @@ function setupBoxFlaps(parcel) {
   }
 
   const h = parcel.height;
+  const wall = parcel?.wallThickness || 0.007;
+  const flapThickness = Math.max(0.004, wall * 0.85);
   const majorClosedY = getFlapClosedTargetY(parcel);
+  const minorClosedY = h - flapThickness;
 
   const configs = {
     front: {
       pivot: pivots.front,
       axis: 'x',
       openRot: THREE.MathUtils.degToRad(122),
-      closedRot: THREE.MathUtils.degToRad(358.8),
+      closedRot: THREE.MathUtils.degToRad(360),
       startY: h,
       endY: majorClosedY,
     },
@@ -350,7 +351,7 @@ function setupBoxFlaps(parcel) {
       pivot: pivots.back,
       axis: 'x',
       openRot: THREE.MathUtils.degToRad(-122),
-      closedRot: THREE.MathUtils.degToRad(-358.8),
+      closedRot: THREE.MathUtils.degToRad(-360),
       startY: h,
       endY: majorClosedY,
     },
@@ -360,7 +361,7 @@ function setupBoxFlaps(parcel) {
       openRot: THREE.MathUtils.degToRad(-112),
       closedRot: THREE.MathUtils.degToRad(-360),
       startY: h,
-      endY: h,
+      endY: minorClosedY,
     },
     right: {
       pivot: pivots.right,
@@ -368,7 +369,7 @@ function setupBoxFlaps(parcel) {
       openRot: THREE.MathUtils.degToRad(112),
       closedRot: THREE.MathUtils.degToRad(360),
       startY: h,
-      endY: h,
+      endY: minorClosedY,
     },
   };
 
