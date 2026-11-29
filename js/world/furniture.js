@@ -635,6 +635,7 @@ function createBarcodeScanner(materials, x, y, z) {
 
   // Ручной сканер в держателе
   const gunGroup = new THREE.Group();
+  gunGroup.name = 'BarcodeScannerGun';
   const handle = makeBox(0.034, 0.14, 0.042, materials.charcoalPlastic, 0, 0.075, 0.015, false);
   handle.rotation.x = -0.22;
   gunGroup.add(handle);
@@ -897,7 +898,7 @@ export function createFurnitureGroup() {
   rootGroup.add(createSystemUnit(materials, -1.02, worktopY, -0.62));
   rootGroup.add(createKeyboardAndMouse(materials, -1.56, worktopY, -0.37));
   rootGroup.add(createLabelPrinter(materials, -2.42, worktopY, -0.58));
-  rootGroup.add(createBarcodeScanner(materials, -0.56, worktopY, -0.52));
+  rootGroup.add(createBarcodeScanner(materials, -0.68, worktopY, -0.52));
 
   // 2. Стеллажи для хранения посылок вдоль задней складской стены (z = 3.66)
   rootGroup.add(createShelvingUnit(materials, 'ShelvingUnit_1', 'Стеллаж хранения №1', -3.85, 3.66));
